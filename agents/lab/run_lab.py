@@ -2,6 +2,7 @@
 day's notes, and give the coders at most two new tasks.
 
     python run_lab.py [--most 2] [--no-tasks]
+    python run_lab.py ask "what did the REFORGE paper find?"
 
 Everything is decided in main.kos; this only runs it and saves what it says:
 
@@ -10,6 +11,10 @@ Everything is decided in main.kos; this only runs it and saves what it says:
 - each task (already in the swarm's shape, checked in main.kos) to the end of
   the coders' to-do list, kosika-daily/queue.md, under the same lock folder
   the swarm uses (queue.lock), unless a request of the same words is there.
+
+Every paper read and checked goes on the lab's shelf, in this folder's
+memory/ (the same memory Studio gives the lab), so you can ask about it later,
+here or in Studio, instead of reading it.
 
 Models come from Kosika's router (KOSIKA_ROUTER_PORT, 8791); the engine from
 KOSIKA_HOME (the kosika checkout beside this repo by default).
@@ -36,12 +41,17 @@ PORT = int(os.environ.get("KOSIKA_ROUTER_PORT", "8791"))
 MOST_TASKS = 2
 
 
-def run_lab(most: int) -> dict:
-    memory = WORK / "lab" / "memory"
+#: The lab's memory: what it has seen, and its shelf of papers. Studio runs an
+#: agent with its folder's memory/, so both find the same shelf.
+MEMORY = HERE / "memory"
+
+
+def run_lab(text: str) -> dict:
+    memory = MEMORY
     memory.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory() as work:
         ask = Path(work) / "ask.json"
-        ask.write_text(json.dumps({"a": {"most": most}}), encoding="utf-8")
+        ask.write_text(json.dumps({"a": {"text": text}}), encoding="utf-8")
         done = subprocess.run(
             [sys.executable, "-m", "kosika.cli", "run", str(HERE / "main.kos"), "--input", str(ask),
              "--memory", str(memory), "--allow-site", "export.arxiv.org",
@@ -49,7 +59,7 @@ def run_lab(most: int) -> dict:
             cwd=work, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=1900,
             env={**os.environ, "PYTHONPATH": str(REPO)})
     for line in reversed(done.stdout.splitlines()):
-        if line.strip().startswith("{") and "notes" in line:
+        if line.strip().startswith("{") and "'text'" in line:
             return ast.literal_eval(line.strip())
     raise SystemExit("The lab did not finish: " + (done.stderr or done.stdout)[-800:])
 
@@ -85,8 +95,14 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--most", type=int, default=2, help="papers to read (1 to 3)")
     parser.add_argument("--no-tasks", action="store_true", help="keep the notes, give the coders nothing")
+    if sys.argv[1:2] == ["ask"]:
+        question = " ".join(sys.argv[2:]).strip()
+        if not question:
+            raise SystemExit('Ask a question: python run_lab.py ask "what did the paper on X find?"')
+        print(run_lab(question)["text"])
+        return
     args = parser.parse_args()
-    lab = run_lab(args.most)
+    lab = run_lab(f"read {max(1, min(3, args.most))}")
     day = lab.get("date") or datetime.date.today().isoformat()
     notes = WORK / "lab" / f"{day}.md"
     notes.parent.mkdir(parents=True, exist_ok=True)

@@ -6,7 +6,11 @@
 //   kosika run main.kos --input ask.json --memory memory
 //       --allow-site export.arxiv.org --model kosika-virtual
 //       --model-url http://127.0.0.1:8791/v1
-//   ask.json: {"a": {"most": 2}}
+//   ask.json: {"a": {"text": "read 2"}}
+//
+// Ask it about the papers it has read, in Studio or with --input
+// {"a": {"text": "what did the REFORGE paper find?"}}: it answers only from
+// the papers on its shelf, and quotes the line it answers from.
 //
 // It reads arXiv's newest papers in programming languages, software
 // engineering, multi-agent systems and AI. Code, not a model, picks the
@@ -26,22 +30,30 @@
 // coders' to-do list, where each still has to pass its tests in both
 // engines and Aryan's Keep.
 
-export [Paper, LabNote, Lab, papers_in, kosika_score, picked, grounded, task_ok, task_line, lab_text, main]
+export [Paper, LabNote, Lab, Shelved, PaperAnswer, papers_in, kosika_score, picked, grounded, task_ok, task_line, lab_text, shelf_with, nearest, quote_ok, answer_text, main]
 
 record PageRequest { url: Text }
 record Page { url: Text title: Text text: Text }
 record Paper { title: Text link: Text published: Text authors: Text summary: Text field: Text }
-record LabAsk { most: Number }
+// What you type: "read" (or "read 3") to read the newest papers, or a
+// question about the papers already read.
+record LabAsk { text: Text }
 record Seen { links: Text[] }
 
 // What the model writes for one paper.
 record LabNote { learn: Text idea: Text task: Text lesson: Text try_yourself: Text }
 // One paper, studied and checked.
 record Studied { paper: Paper note: LabNote grounded: Bool task: Text }
-record Lab { date: Text papers: Number notes: Text tasks: Text[] said: Text }
+record Lab { date: Text papers: Number notes: Text tasks: Text[] said: Text text: Text }
 record Job { text: Text }
 
 memory seen of Seen
+
+// The shelf: every paper the lab has read and checked, with its own words
+// (the abstract) and the lab's notes on it. Questions are answered from it.
+record Shelved { title: Text link: Text published: Text authors: Text summary: Text learn: Text idea: Text lesson: Text }
+record Shelf { papers: Shelved[] }
+memory shelf of Shelf
 
 tool read_feed {
   source system "web"
@@ -62,6 +74,17 @@ model researcher {
 }
 
 record TaskText { text: Text }
+
+// An answer to a question about the papers: the answer, the paper it comes
+// from (its number in the list it was given), and the words of that paper's
+// abstract it rests on, copied exactly.
+record PaperAnswer { answer: Text paper: Number quote: Text }
+
+model explainer {
+  input: Job
+  output: PaperAnswer
+  parameters: { max_output_tokens: 700 }
+}
 
 // A second, narrower ask, when the first note's task is not in the swarm's
 // shape: only the task, told exactly what was wrong with it.
@@ -283,7 +306,8 @@ fn lab_text(date: Text, done: Studied[]) -> Text {
 fn lab_of(date: Text, done: Studied[]) -> Lab {
   let kept = for s in done where s.grounded { s }
   let tasks = for s in kept where not s.task.is_empty() { s.task }
-  return {date: date, papers: kept.length(), notes: lab_text(date, done), tasks: tasks, said: f"Read {kept.length()} paper(s) near Kosika; {tasks.length()} task(s) for the coders."}
+  let said = f"Read {kept.length()} paper(s) near Kosika; {tasks.length()} task(s) for the coders."
+  return {date: date, papers: kept.length(), notes: lab_text(date, done), tasks: tasks, said: said, text: said + " Ask me about any of them."}
 }
 
 fn seen_links(past: SeenRecalled) -> Text[] {
@@ -296,18 +320,150 @@ fn with_seen(past: SeenRecalled, read: Paper[]) -> Seen {
   return {links: all.drop((all.length() - 500).max(0))}
 }
 
-workflow main(a: LabAsk) -> Lab {
+// "read" or "read 3" reads the newest papers; anything else is a question.
+fn reading(text: Text) -> Bool {
+  let t = text.trim().lower()
+  return t.is_empty() or t == "read" or (t.starts_with("read ") and t.words().length() <= 2 and ["1", "2", "3"].contains(t.words()[1]))
+}
+
+fn how_many(text: Text) -> Number {
+  let w = text.trim().words()
+  return if w.length() == 2 { ["1", "2", "3"].index_of(w[1]).or(1) + 1 } else { 2 }
+}
+
+record Reading { most: Number }
+
+workflow read_day(r: Reading) -> Lab {
   budget 6 model calls, 1800 seconds
   today  = now
   past   = recall seen under "all"
+  before = recall shelf under "all"
   one    = execute library.read_feed(feeds()[0]) otherwise no_page()
   two    = execute library.read_feed(feeds()[1]) otherwise no_page()
-  chosen = picked(papers_in(one.text, "cs.PL / cs.SE").concat(papers_in(two.text, "cs.MA / cs.AI")), seen_links(past), a.most.max(1).min(3))
+  chosen = picked(papers_in(one.text, "cs.PL / cs.SE").concat(papers_in(two.text, "cs.MA / cs.AI")), seen_links(past), r.most)
   done   = for p in chosen limit 3 { call study(p) }
   // Only a paper whose notes passed counts as read: one a model could not
   // study (none answered, or its note was not grounded) is tried again later.
   kept   = remember with_seen(past, for s in done where s.grounded { s.paper }) in seen under "all"
+  shelved = remember shelf_with(before, done) in shelf under "all"
   out    = lab_of(today.date, done)
+}
+
+workflow main(a: LabAsk) -> Lab {
+  out = match reading(a.text) {
+    case true { call read_day({most: how_many(a.text)}) }
+    case _ { call answer(a) }
+  }
+}
+
+// ---------------------------------------------------------------- asked about the papers
+//
+// The lab learns a paper by keeping it: its abstract and the checked notes
+// go on the shelf, and stay. A question is answered from the shelf alone:
+// code finds the papers nearest the question by their own words, a model
+// answers from those, and code holds the answer to the paper. The quote it
+// gives must be found, word for word, in that paper's abstract, or the
+// answer is not given; then the lab says what it does know.
+
+fn shelved_papers(r: ShelfRecalled) -> Shelved[] {
+  let none: Shelved[] = []
+  return if r.value.exists() { r.value.value().papers } else { none }
+}
+
+// The shelf with the day's checked papers added, newest last, 300 at most.
+fn shelf_with(r: ShelfRecalled, done: Studied[]) -> Shelf {
+  let had = shelved_papers(r)
+  let links = for p in had { p.link }
+  let added: Shelved[] = for s in done where s.grounded and not links.contains(s.paper.link) { {title: s.paper.title, link: s.paper.link, published: s.paper.published, authors: s.paper.authors, summary: s.paper.summary, learn: s.note.learn, idea: s.note.idea, lesson: s.note.lesson} }
+  let all = had.concat(added)
+  return {papers: all.drop((all.length() - 300).max(0))}
+}
+
+// The papers whose own words the question shares most, best first, three at
+// most. A word in the title counts twice. A paper that shares none is left
+// out.
+fn nearest(papers: Shelved[], question: Text) -> Shelved[] {
+  let asked = topic_words(question)
+  var keys: Number[] = []
+  for i in 0 until papers.length() {
+    let p = papers[i]
+    let title = topic_words(p.title)
+    let body = topic_words(p.summary + " " + p.learn + " " + p.lesson)
+    var score = 0
+    for w in asked {
+      if title.contains(w) { score += 2 }
+      if body.contains(w) { score += 1 }
+    }
+    if score > 0 { keys = keys.append((1000 - score) * 10000 + i) }
+  }
+  return for k in keys.sort().take(3) { papers[k % 10000] }
+}
+
+// A text with its case, spacing, punctuation and kinds of dash ignored, so a
+// quote copied from an abstract is found in it however a model typed it.
+fn flat(t: Text) -> Text {
+  var s = t.lower().replace("\n", " ")
+  for mark in ["\"", "`", "“", "”", "‘", "’", "'", ".", ";", ":", "(", ")", "…"] { s = s.replace(mark, " ") }
+  // A comma goes without a space, so "2,827" and "2827" are the same number.
+  s = s.replace(",", "")
+  for dash in ["‐", "‑", "‒", "–", "—", "−"] { s = s.replace(dash, "-") }
+  return s.words().join(" ")
+}
+
+// "" when the answer rests on the paper; else why not, shown to the model once.
+fn quote_ok(a: PaperAnswer, shown: Shelved[]) -> Text {
+  if a.answer.trim().length() < 20 { return "answer the question in two to four plain sentences" }
+  if a.paper < 1 or a.paper > shown.length() { return f"give the number of the paper you answer from, 1 to {shown.length()}" }
+  let q = flat(a.quote)
+  if q.words().length() < 5 { return "copy at least five words of that paper's abstract, exactly, as the quote" }
+  if not flat(shown[a.paper - 1].summary).contains(q) { return "the quote must be copied exactly from the abstract of the paper you name; it is not there" }
+  return ""
+}
+
+fn answer_job(question: Text, shown: Shelved[]) -> Text {
+  var parts: Text[] = ["Answer Aryan's question about research papers, using only the papers below. Say it plainly, in two to four sentences, as you would explain it to a friend. Do not write paper numbers in the answer itself. Give the number of the paper you answer from separately, and copy, exactly and word for word, a sentence or part of a sentence (at least five words) from that paper's Abstract that your answer rests on. If the papers do not answer the question, say so in the answer.", "Question: " + question]
+  for i in 0 until shown.length() {
+    let p = shown[i]
+    parts = parts.append(f"[{i + 1}] " + p.title + " (" + p.published.take(10) + ")\nAbstract: " + p.summary + "\nThe lab's note: " + p.learn)
+  }
+  return parts.join("\n\n")
+}
+
+fn no_answer() -> PaperAnswer { return {answer: "", paper: 0, quote: ""} }
+
+// What is said back, with where it comes from.
+fn answer_text(question: Text, a: PaperAnswer, shown: Shelved[], count: Number) -> Text {
+  if count == 0 { return "I have not read any papers yet. Say \"read\" and I will read the newest ones near Kosika; then ask me about them." }
+  if shown.is_empty() { return f"None of the {count} papers I have read is about that. Ask me about one of them, or say \"read\" for the newest." }
+  if quote_ok(a, shown) != "" {
+    let p = shown[0]
+    return "I could not answer that from the papers' own words, so I will not guess. The nearest paper I have read is \"" + p.title + "\" (" + p.link + "). It says: " + p.summary.take(400) + (if p.summary.length() > 400 { "…" } else { "" })
+  }
+  let p = shown[a.paper - 1]
+  return a.answer.trim() + "\n\nFrom \"" + p.title + "\" (" + p.link + "), which says: \"" + a.quote.trim() + "\""
+}
+
+record Explain { question: Text shown: Shelved[] }
+
+workflow explain(e: Explain) -> PaperAnswer {
+  said = use_model explainer(answer_job(e.question, e.shown)) verify quote_ok(said, e.shown) retry 1 otherwise no_answer()
+}
+
+fn answered(date: Text, found: Number, text: Text) -> Lab {
+  let none: Text[] = []
+  return {date: date, papers: found, notes: "", tasks: none, said: "", text: text}
+}
+
+workflow answer(a: LabAsk) -> Lab {
+  budget 2 model calls, 600 seconds
+  today  = now
+  had    = recall shelf under "all"
+  shown  = nearest(shelved_papers(had), a.text)
+  said   = match shown.is_empty() {
+    case true { no_answer() }
+    case _ { call explain({question: a.text, shown: shown}) }
+  }
+  out    = answered(today.date, shown.length(), answer_text(a.text, said, shown, shelved_papers(had).length()))
 }
 
 // ---------------------------------------------------------------- tests
@@ -356,7 +512,7 @@ test "the day's notes say what was read, and what was left out" {
 test "a day with a paper: read, studied, checked, and noted" {
   answers read_feed: [{url: "a", title: "feed", text: lab_feed()}, {url: "b", title: "feed", text: ""}]
   answers researcher: [{learn: "Agents can check each tool call against a type system and a schema before it runs, which catches most wrong calls.", idea: "Check tool calls by type.", task: "add an exported function share_of(part: Number, whole: Number) -> Number to kosika/std/stats.kos, written in Kosika, that gives part over whole, and 0 when whole is 0; examples: `share_of(1, 4)` is `0.25`, `share_of(3, 0)` is `0`", lesson: "The paper shows that LLM agents make fewer mistakes when every tool call is checked against a schema first. A verification step catches the wrong calls.", try_yourself: "Write a record and watch Kosika refuse a wrong call."}]
-  lab = main({most: 2})
+  lab = main({text: "read"})
   expect lab.papers == 1
   expect lab.tasks.length() == 1
   expect lab.said == "Read 1 paper(s) near Kosika; 1 task(s) for the coders."
@@ -370,7 +526,7 @@ test "a task in the wrong shape is asked for again, told what was wrong" {
   answers read_feed: [{url: "a", title: "feed", text: lab_feed()}, {url: "b", title: "feed", text: ""}]
   answers researcher: [{learn: "Agents can check each tool call against a type system and a schema before it runs, which catches most wrong calls.", idea: "Check tool calls by type.", task: "Add a type checker for tool calls.", lesson: "The paper shows that LLM agents make fewer mistakes when every tool call is checked against a schema first. A verification step catches the wrong calls.", try_yourself: "Write a record and watch Kosika refuse a wrong call."}]
   answers tasker: [{text: "add an exported function share_of(part: Number, whole: Number) -> Number to kosika/std/stats.kos, written in Kosika, that gives part over whole, and 0 when whole is 0; examples: `share_of(1, 4)` is `0.25`, `share_of(3, 0)` is `0`"}]
-  lab = main({most: 1})
+  lab = main({text: "read 1"})
   expect lab.tasks.length() == 1 and lab.tasks[0].contains("share_of")
 }
 
@@ -379,4 +535,51 @@ test "a task must compute something, on its arguments alone" {
   expect echoes("add an exported function adjust_to_state(values: Number[], target: Number[]) -> Number[] to kosika/std/stats.kos, written in Kosika, that shifts each value to its target; examples: `adjust_to_state([3,5],[4,2])` is `[4,2]`, `adjust_to_state([10,0,7],[8,0,9])` is `[8,0,9]`")
   expect not echoes("add an exported function share_of(part: Number, whole: Number) -> Number to kosika/std/stats.kos, written in Kosika, that gives part over whole; examples: `share_of(1, 4)` is `0.25`, `share_of(3, 0)` is `0`")
   expect task_problem("add an exported function share_of(part: Number, whole: Number) -> Number to kosika/std/stats.kos, written in Kosika, that gives part over whole, and 0 when whole is 0; examples: `share_of(1, 4)` is `0.25`, `share_of(3, 0)` is `0`") == ""
+}
+
+fn shelf_paper() -> Shelved {
+  return {title: "Checking Agent Tool Calls with Types", link: "https://arxiv.org/abs/2611.00001v1", published: "2026-11-24", authors: "A. One", summary: lab_paper().summary, learn: "Agents can check each tool call against a type system.", idea: "", lesson: ""}
+}
+
+test "read or a question: what you type decides" {
+  expect reading("") and reading("read") and reading("Read 3") and how_many("read 3") == 3 and how_many("read") == 2
+  expect not reading("read me the type checking paper") and not reading("read papers")
+  expect not reading("what did the paper on tool calls find?")
+}
+
+test "the papers nearest a question are found by their own words" {
+  other: Shelved = {..shelf_paper(), title: "Galaxies in the Early Universe", link: "b", summary: "We measure the brightness of distant galaxies.", learn: ""}
+  found = nearest([other, shelf_paper()], "How do typed tool calls catch wrong calls?")
+  expect found.length() == 1 and found[0].title == "Checking Agent Tool Calls with Types"
+  expect nearest([other], "How do typed tool calls catch wrong calls?").is_empty()
+}
+
+test "an answer is given only when its quote is in the paper" {
+  shown = [shelf_paper()]
+  good: PaperAnswer = {answer: "Checking every tool call against a schema before it runs catches most wrong calls.", paper: 1, quote: "A schema for each tool and a verification step catch most wrong calls"}
+  expect quote_ok(good, shown) == ""
+  expect quote_ok({..good, quote: "types make agents perfect in every way"}, shown).contains("not there")
+  expect quote_ok({..good, paper: 2}, shown).contains("1 to 1")
+  expect answer_text("q", good, shown, 1).contains("which says: \"A schema for each tool")
+  expect answer_text("q", no_answer(), shown, 1).starts_with("I could not answer that from the papers' own words")
+  expect answer_text("q", no_answer(), [], 4).starts_with("None of the 4 papers")
+  expect answer_text("q", no_answer(), [], 0).starts_with("I have not read any papers yet")
+}
+
+test "a read paper goes on the shelf once, and a question is answered from it" {
+  answers read_feed: [{url: "a", title: "feed", text: lab_feed()}, {url: "b", title: "feed", text: ""}]
+  answers researcher: [{learn: "Agents can check each tool call against a type system and a schema before it runs, which catches most wrong calls.", idea: "Check tool calls by type.", task: "", lesson: "The paper shows that LLM agents make fewer mistakes when every tool call is checked against a schema first. A verification step catches the wrong calls.", try_yourself: "Write a record and watch Kosika refuse a wrong call."}]
+  answers tasker: [{text: ""}, {text: ""}]
+  day = main({text: "read"})
+  expect day.papers == 1
+  answers explainer: [{answer: "The paper found that checking each tool call against a schema before it runs catches most wrong calls.", paper: 1, quote: "a verification step catch most wrong calls"}]
+  said = main({text: "What did the paper on typed tool calls find?"})
+  expect said.text.starts_with("The paper found that checking")
+  expect said.text.contains("https://arxiv.org/abs/2611.00001v1")
+}
+
+test "a quote is found however its dashes, quotes and commas were typed" {
+  shown = [{..shelf_paper(), summary: "We present a benchmark that reformulates 2,827 seed harmful intents from six‑stage workflows."}]
+  a: PaperAnswer = {answer: "It reformulates 2,827 harmful intents into workflow attacks across stages.", paper: 1, quote: "“reformulates 2827 seed harmful intents from six-stage workflows”"}
+  expect quote_ok(a, shown) == ""
 }
