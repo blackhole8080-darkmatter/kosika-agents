@@ -117,6 +117,129 @@ fn vet_args(run: Text, files: Text[]) -> Text[] {
   return ["-c", "import os, subprocess, sys; t = os.path.abspath('" + run + "/.gotmp'); os.makedirs(t, exist_ok=True); env = dict(os.environ, GOTMPDIR=t, GOCACHE=os.path.abspath('" + run + "/.gocache')); r = subprocess.run(['go', '-C', '" + run + "/kosika/native', 'vet', '.'], env=env, capture_output=True, text=True); print(r.stdout + r.stderr); sys.exit(r.returncode)"]
 }
 
+// ------------------------------------------------- Kosika files (.kos)
+//
+// A change to a .kos file is judged by what the file's own tests say in both
+// engines, not by the coder's words: a run that only added a word to a list
+// once passed because nothing here looked at the file. So, for every .kos
+// file the change touched:
+//   - its tests pass in the Python engine and in the Go engine,
+//   - a standard file kept in kosika/std and native/std is the same in both,
+//   - and a request that asks for a test has more tests than before.
+
+fn kos_files(files: Text[]) -> Text[] {
+  var out: Text[] = []
+  for f in files {
+    if f.ends_with(".kos") {
+      // native/std holds the Go engine's copy: its tests are the kosika/std ones
+      let tested = if f.starts_with("native/std/") { "kosika/std/" + f.drop(11) } else { f }
+      if not out.contains(tested) { out = out.append(tested) }
+    }
+  }
+  return out
+}
+
+// The standard files the change touched, by name ("anime.kos").
+fn std_names(files: Text[]) -> Text[] {
+  var out: Text[] = []
+  for f in files {
+    if f.ends_with(".kos") and (f.starts_with("kosika/std/") or f.starts_with("native/std/")) {
+      let name = f.drop(11)
+      if not out.contains(name) { out = out.append(name) }
+    }
+  }
+  return out
+}
+
+fn asks_for_test(request: Text) -> Bool {
+  let r = request.lower()
+  return r.contains("add a test") or r.contains("with a test") or r.contains("add tests")
+}
+
+fn py_list(items: Text[]) -> Text { return "['" + items.join("', '") + "']" }
+
+// Both engines run the tests of every .kos file the change touched. The Go
+// engine is built from the run's own copy, in the run's own build folders.
+fn engines_args(run: Text, files: Text[]) -> Text[] {
+  if kos_files(files).is_empty() { return ["-c", "print('no Kosika file to test')"] }
+  let lines = [
+    "import os, re, subprocess, sys",
+    "run = os.path.abspath('" + run + "')",
+    "k = os.path.join(run, 'kosika')",
+    "files = " + py_list(kos_files(files)),
+    "t = os.path.join(run, '.gotmp')",
+    "os.makedirs(t, exist_ok=True)",
+    "env = dict(os.environ, GOTMPDIR=t, GOCACHE=os.path.join(run, '.gocache'))",
+    "exe = os.path.join(run, 'kosika-native.exe' if os.name == 'nt' else 'kosika-native')",
+    "b = subprocess.run(['go', '-C', os.path.join(k, 'native'), 'build', '-o', exe, '.'], env=env, capture_output=True, text=True)",
+    "if b.returncode != 0:",
+    "    print('the Go engine does not build: ' + (b.stdout + b.stderr)[-1200:])",
+    "    sys.exit(1)",
+    "bad = 0",
+    "for f in files:",
+    "    for name, cmd in (('python', [sys.executable, '-m', 'kosika.cli', 'test', f]), ('go', [exe, 'test', f])):",
+    "        r = subprocess.run(cmd, cwd=k, env=dict(os.environ, PYTHONPATH=k), capture_output=True, text=True, encoding='utf-8', errors='replace')",
+    "        said = (r.stdout + r.stderr).strip()",
+    "        ok = r.returncode == 0 and re.search(r'[1-9][0-9]* failed', said) is None and os.path.exists(os.path.join(k, f))",
+    "        last = [line for line in said.splitlines() if 'passed' in line or 'failed' in line][-1:] or said.splitlines()[-1:] or ['(nothing)']",
+    "        print(('PASS ' if ok else 'FAIL ') + name + ' ' + f + ': ' + last[0])",
+    "        if not ok:",
+    "            print(said[-800:])",
+    "            bad += 1",
+    "sys.exit(1 if bad else 0)"
+  ]
+  return ["-c", lines.join("\n")]
+}
+
+// A standard file the change touched is the same in kosika/std and
+// native/std, whenever the Go engine keeps a copy of it.
+fn copies_args(run: Text, files: Text[]) -> Text[] {
+  if std_names(files).is_empty() { return ["-c", "print('no standard file to compare')"] }
+  let lines = [
+    "import os, sys",
+    "run = os.path.abspath('" + run + "')",
+    "bad = 0",
+    "for n in " + py_list(std_names(files)) + ":",
+    "    a = os.path.join(run, 'kosika', 'kosika', 'std', n)",
+    "    b = os.path.join(run, 'kosika', 'native', 'std', n)",
+    "    kept = os.path.exists(b) or os.path.exists(os.path.join(run, 'before', 'native', 'std', n))",
+    "    if not kept:",
+    "        print('only in kosika/std: ' + n)",
+    "        continue",
+    "    read = lambda p: open(p, 'rb').read().replace(b'\\r\\n', b'\\n') if os.path.exists(p) else None",
+    "    same = read(a) is not None and read(a) == read(b)",
+    "    print(('same      ' if same else 'DIFFERENT ') + 'kosika/std/' + n + ' and native/std/' + n)",
+    "    bad += 0 if same else 1",
+    "sys.exit(1 if bad else 0)"
+  ]
+  return ["-c", lines.join("\n")]
+}
+
+// A request that asks for a test gets one: the .kos files it touched hold
+// more `test` blocks than before (the run's untouched copy, RUN/before).
+fn more_tests_args(run: Text, files: Text[], request: Text) -> Text[] {
+  if not asks_for_test(request) or kos_files(files).is_empty() { return ["-c", "print('no new test asked for')"] }
+  let lines = [
+    "import os, re, sys",
+    "run = os.path.abspath('" + run + "')",
+    "files = " + py_list(kos_files(files)),
+    "count = lambda p: len(re.findall(r'(?m)^[ \\t]*test \"', open(p, encoding='utf-8').read())) if os.path.exists(p) else 0",
+    "before = sum(count(os.path.join(run, 'before', f)) for f in files)",
+    "after = sum(count(os.path.join(run, 'kosika', f)) for f in files)",
+    "print('tests in ' + ', '.join(files) + ': ' + str(before) + ' before, ' + str(after) + ' after')",
+    "sys.exit(0 if after > before else 1)"
+  ]
+  return ["-c", lines.join("\n")]
+}
+
+fn kos_checks(d: Done, engines: Ran, copies: Ran, more: Ran) -> Check[] {
+  var out: Check[] = []
+  if not kos_files(d.files).is_empty() { out = out.append(check_of("kosika test in both engines: " + kos_files(d.files).join(" "), engines)) }
+  if not std_names(d.files).is_empty() { out = out.append(check_of("kosika/std and native/std copies are the same", copies)) }
+  if asks_for_test(d.request) and not kos_files(d.files).is_empty() { out = out.append(check_of("the test it was asked for was added", more)) }
+  return out
+}
+
 fn check_of(name: Text, ran: Ran) -> Check {
   let output = (ran.stdout + ran.stderr)
   let tail = if output.length() > 1500 { output.drop(output.length() - 1500) } else { output }
@@ -162,7 +285,10 @@ fn checks_of(d: Done, tests: Ran, vet: Ran) -> Check[] {
 workflow main(d: Done) -> Verdict {
   tests   = execute checker.python(pytest_args(d.run, d.files))
   vet     = execute checker.python(vet_args(d.run, d.files))
-  judged  = verdict(d, checks_of(d, tests, vet))
+  engines = execute checker.python(engines_args(d.run, d.files))
+  copies  = execute checker.python(copies_args(d.run, d.files))
+  more    = execute checker.python(more_tests_args(d.run, d.files, d.request))
+  judged  = verdict(d, checks_of(d, tests, vet).concat(kos_checks(d, engines, copies, more)))
   written = execute checker.write_report(d.run + "/report.md", judged.report)
   kept    = execute checker.keep("coders.kl", d.run, {request: d.request, run: d.run, passed: judged.passed, why: judged.why, seconds: d.seconds, files: d.files})
   result  = judged
@@ -199,4 +325,31 @@ test "a change passes only when it changed files, finished, owned up to nothing,
   expect vet_args("r1", d.files)[1].contains("'go', '-C', 'r1/kosika/native', 'vet', '.'")
   expect vet_args("r1", d.files)[1].contains("GOTMPDIR")
   expect vet_args("r1", ["kosika/a.py"]) == ["-c", "print('no Go to check')"]
+}
+
+test "a change to a .kos file is judged by its tests in both engines, its copies and the test it was asked for" {
+  files = ["kosika/std/anime.kos", "native/std/anime.kos", "examples/a.kos", "kosika/app.py"]
+  expect kos_files(files) == ["kosika/std/anime.kos", "examples/a.kos"]
+  expect kos_files(["native/std/anime.kos"]) == ["kosika/std/anime.kos"]
+  expect std_names(files) == ["anime.kos"]
+  expect asks_for_test("add the action kneel; add a test that it holds")
+  expect not asks_for_test("rewrite examples/x.kos")
+  expect engines_args("r1", files)[1].contains("'kosika.cli', 'test', f]")
+  expect engines_args("r1", files)[1].contains("files = ['kosika/std/anime.kos', 'examples/a.kos']")
+  expect engines_args("r1", ["kosika/a.py"]) == ["-c", "print('no Kosika file to test')"]
+  expect copies_args("r1", files)[1].contains("for n in ['anime.kos']:")
+  expect more_tests_args("r1", files, "add a test")[1].contains("sys.exit(0 if after > before else 1)")
+  expect more_tests_args("r1", files, "add kneel") == ["-c", "print('no new test asked for')"]
+  // yesterday's hollow pass: one word added to a list, no test, one copy
+  d: Done = {request: "add the action kneel; add a test that it holds", run: "2026-12-02-6", files: ["kosika/std/anime.kos"], state: "done", said: "The tests pass.", seconds: 300, date: "2026-12-02"}
+  ok: Ran = {exit_code: 0, stdout: "8 passed, 0 failed", stderr: ""}
+  bad: Ran = {exit_code: 1, stdout: "DIFFERENT", stderr: ""}
+  empty: Ran = {exit_code: 0, stdout: "", stderr: ""}
+  hollow = verdict(d, checks_of(d, empty, empty).concat(kos_checks(d, ok, bad, bad)))
+  expect not hollow.passed
+  expect hollow.checks.length() == 3
+  expect hollow.report.contains("FAIL the test it was asked for was added")
+  expect hollow.report.contains("FAIL kosika/std and native/std copies are the same")
+  good = verdict(d, checks_of(d, empty, empty).concat(kos_checks(d, ok, ok, ok)))
+  expect good.passed
 }

@@ -207,6 +207,10 @@ def judge_in_kosika(place: Path, text: str, files: list[str], ran: dict, today: 
     stand-in for the day, says yes, as it does for the coder."""
     agents = place / "_judge"
     agents.mkdir(exist_ok=True)
+    # The judge builds the Go engine and runs each changed .kos file's tests
+    # in both engines: on a laptop busy with a whole swarm that can take
+    # longer than the shell tool's 180 s default.
+    os.environ.setdefault("KOSIKA_SHELL_TIMEOUT", "600")
     shutil.copy(DEVELOP, agents / "develop.kos")
     # develop.kos asks no model; the app is told so by a binder that binds none.
     app = App(agents, bind_models=lambda program: {}, model_label="none", allow_folder=WORK, allow_shell=True)
