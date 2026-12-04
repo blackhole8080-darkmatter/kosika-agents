@@ -1322,6 +1322,38 @@ fn engine_said(edits: Patched, read: Engine) -> Patched {
   return {text: "", problems: said}
 }
 
+// The code a request gives word for word, in backticks, to paste: a
+// function, a record or a test. A request that names the exact lines is
+// done only when every one of them is in the file.
+fn asked_pastes(request: Text) -> Text[] {
+  var out: Text[] = []
+  var inside = false
+  for part in request.split("`") {
+    let code = part.trim()
+    if inside and (code.starts_with("fn ") or code.starts_with("test \"") or code.starts_with("record ")) and not out.contains(code) { out = out.append(code) }
+    inside = not inside
+  }
+  return out
+}
+
+// Text with no spaces, tabs or line ends: a pasted line the model spread
+// over several, or indented, is still the line that was asked for.
+fn squeezed(text: Text) -> Text {
+  return text.replace("\r", "").replace("\n", "").replace("\t", "").replace(" ", "")
+}
+
+// The edits, or nothing and the pasted code the request gave that is not
+// in the file after them: a model asked for a function and a test often
+// pastes the function and stops.
+fn with_pastes(request: Text, edits: Patched) -> Patched {
+  if edits.text.is_empty() { return edits }
+  let have = squeezed(edits.text)
+  let missing = for code in asked_pastes(request) where not have.contains(squeezed(code)) { code }
+  if missing.is_empty() { return edits }
+  let said = for code in missing.take(3) { "the request asks for `" + code.take(120) + "` to be pasted, and it is not in the file after the edits; give every edit the request asks for, each as its own <<<<<<< FIND block" }
+  return {text: "", problems: said}
+}
+
 // The names a file defines more than once after a change that it defined
 // once before it: a model that pastes a function it was shown, again.
 fn twice_now(old: Text, new: Text) -> Text[] {
@@ -1856,7 +1888,7 @@ workflow engine_reads(job: Editing, edits: Patched) -> Patched {
     case true { no_problems() }
     case _ { call engine_on(job, edits) }
   }
-  result = engine_said(edits, read)
+  result = with_pastes(job.one.task.text, engine_said(edits, read))
 }
 
 workflow engine_on(job: Editing, edits: Patched) -> Engine {
@@ -3418,4 +3450,17 @@ test "a Method line left outside the table is moved into it" {
   expect in_table(now, "starts_with_any")
   expect now.count("\"starts_with_any\",") == 1
   expect now.contains("Method(\"Text\", \"starts_with_any\", ((\"prefixes\", \"Text[]\"),), \"Bool\", _starts_with_any),\n    Method(\"Text\", \"upper\"")
+}
+
+test "an edit that leaves out code the request gave word for word is sent back" {
+  request = "paste this function: `fn b() -> Number { return 2 }` and paste this test at the end: `test \"b is two\" { expect b() == 2 }` above the line `// tests`"
+  expect asked_pastes(request) == ["fn b() -> Number { return 2 }", "test \"b is two\" { expect b() == 2 }"]
+  half: Patched = {text: "fn a() -> Number {\n  return 1\n}\n\nfn b() -> Number {\n  return 2\n}\n", problems: []}
+  sent = with_pastes(request, half)
+  expect sent.text == ""
+  expect sent.problems.length() == 1
+  expect sent.problems[0].contains("test \"b is two\"")
+  whole: Patched = {text: half.text + "\ntest \"b is two\" {\n  expect b() == 2\n}\n", problems: []}
+  expect with_pastes(request, whole).problems == []
+  expect with_pastes("make it faster", half).text == half.text
 }
