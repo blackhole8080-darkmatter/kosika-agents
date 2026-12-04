@@ -1092,7 +1092,12 @@ fn edit_task(task: Task, path: Text, old: Text, drafted: Drafted, failure: Text,
 }
 
 fn edit_rules(path: Text) -> Text {
-  return "Change " + path + " with edits; do not write it again. Answer with one or more blocks of exactly this shape, and nothing else:\n<<<<<<< FIND\nwhole lines copied exactly from the file, enough of them to be found in one place only\n=======\nthe lines to put in their place\n>>>>>>> REPLACE\nTo add something new, FIND the lines beside where it goes and REPLACE them with those same lines and the new ones. To add lines at the very end of the file, leave FIND empty: nothing between <<<<<<< FIND and =======. Give one block for each change the task asks for. Keep the file's indentation. Never put the line \"" + left_out() + "\" in a FIND."
+  return "Change " + path + " with edits; do not write it again. Answer with one or more blocks of exactly this shape, and nothing else:\n<<<<<<< FIND\nwhole lines copied exactly from the file, enough of them to be found in one place only\n=======\nthe lines to put in their place\n>>>>>>> REPLACE\nTo add something new, FIND the lines beside where it goes and REPLACE them with those same lines and the new ones. To add lines at the very end of the file, leave FIND empty: nothing between <<<<<<< FIND and =======. Give one block for each change the task asks for. Keep the file's indentation. Never put the line \"" + left_out() + "\" in a FIND." + (if is_kosika(path) { kosika_slips() } else { "" })
+}
+
+// What models used to other languages most often get wrong in Kosika.
+fn kosika_slips() -> Text {
+  return "\nIn Kosika: a list made with `for x in xs { ... }` holds one value per item, written as an expression such as `if c { a } else { b }`; never `return` inside it (a `where` keeps only some items). Inside a test block, name a value with `name = value`, never `let`."
 }
 
 // Where a FIND that is not in the file went wrong, to tell the model: its
@@ -1890,11 +1895,47 @@ workflow edit_again(job: Editing) -> Patched {
 // Python that does not parse, or Kosika that does not check, is an edit
 // gone wrong, said back to the model as any other.
 workflow engine_reads(job: Editing, edits: Patched) -> Patched {
-  read   = match edits.text.is_empty() {
+  mended = slips_mended(job.one.path, edits)
+  read   = match mended.text.is_empty() {
     case true { no_problems() }
-    case _ { call engine_on(job, edits) }
+    case _ { call engine_on(job, mended) }
   }
-  result = with_pastes(job.one.task.text, engine_said(edits, read))
+  result = with_pastes(job.one.task.text, engine_said(mended, read))
+}
+
+// Slips a model makes in Kosika that have one right reading, put right by
+// the program instead of sent back: in a test block a value is named with
+// `name = value`, and a model used to other languages writes `let` there.
+fn slips_mended(path: Text, edits: Patched) -> Patched {
+  if edits.text.is_empty() or not is_kosika(path) { return edits }
+  return {text: tests_without_let(edits.text), problems: edits.problems}
+}
+
+fn tests_without_let(text: Text) -> Text {
+  var out: Text[] = []
+  var depth = 0
+  var in_test = false
+  for line in text.split("\n") {
+    let bare = line.trim()
+    if depth == 0 and bare.starts_with("test \"") { in_test = true }
+    // A brace inside a string could miscount; a new definition ends any test.
+    if bare.starts_with("fn ") or bare.starts_with("workflow ") or bare.starts_with("record ") {
+      in_test = false
+      depth = 0
+    }
+    var kept = line
+    if in_test and depth > 0 and bare.starts_with("let ") and bare.contains(" = ") {
+      let parts = line.split("let ")
+      kept = parts[0] + parts.drop(1).join("let ")
+    }
+    out = out.append(kept)
+    depth = depth + line.count("{") - line.count("}")
+    if depth <= 0 {
+      depth = 0
+      in_test = false
+    }
+  }
+  return out.join("\n")
 }
 
 workflow engine_on(job: Editing, edits: Patched) -> Engine {
@@ -3476,4 +3517,13 @@ test "an empty FIND adds its lines at the end of the file" {
   expect end.problems == []
   expect end.text == old + "\ntest \"a is one\" { expect a() == 1 }\n"
   expect patched(old, "<<<<<<< FIND\n=======\n\n>>>>>>> REPLACE").problems[0].contains("nothing in its REPLACE")
+}
+test "a let in a test block is put right, and nowhere else" {
+  old = "fn a() -> Number {\n  let x = 1\n  return x\n}\n\ntest \"a is one\" {\n  let y = a()\n  expect y == 1\n}\n"
+  fixed = slips_mended("m.kos", {text: old, problems: []})
+  expect fixed.text.contains("  let x = 1")
+  expect fixed.text.contains("\n  y = a()\n")
+  expect not fixed.text.contains("let y")
+  expect slips_mended("m.py", {text: old, problems: []}).text == old
+  expect edit_rules("m.kos").contains("never `let`")
 }
