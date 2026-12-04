@@ -1329,8 +1329,24 @@ fn no_problems() -> Engine {
 // The edits, or nothing and what the engine found, when it found anything.
 fn engine_said(edits: Patched, read: Engine) -> Patched {
   if read.problems.is_empty() { return edits }
-  let said = for problem in read.problems.take(4) { "after the edits, " + problem }
+  let said = for problem in read.problems.take(4) { "after the edits, " + problem + method_hint(problem) }
   return {text: "", problems: said}
+}
+
+// A method a model reaches for from another language, and how Kosika says
+// it: told with the engine's refusal, so the next try does not guess again.
+fn method_hint(problem: Text) -> Text {
+  if not problem.contains("has no method") { return "" }
+  let known = [
+    ["drop_last", "t.take(t.length() - n)"], ["slice", "t.drop(start).take(count)"], ["substring", "t.drop(start).take(count)"],
+    ["substr", "t.drop(start).take(count)"], ["endsWith", "t.ends_with(x)"], ["startsWith", "t.starts_with(x)"],
+    ["toUpperCase", "t.upper()"], ["toLowerCase", "t.lower()"], ["len", "t.length()"], ["size", "xs.length()"],
+    ["push", "xs.append(x), which gives a new list"], ["includes", "xs.contains(x)"], ["indexOf", "t.index_of(x)"],
+    ["replaceSuffix", "t.take(t.length() - n) + new"], ["strip", "t.trim()"], ["map", "for x in xs { ... }"], ["filter", "for x in xs where c { x }"]]
+  for pair in known {
+    if problem.contains("no method '" + pair[0] + "'") { return " (in Kosika write " + pair[1] + " instead; use only the methods the engine lists)" }
+  }
+  return " (use only the methods the engine lists)"
 }
 
 // The code a request gives word for word, in backticks, to paste: a
@@ -3526,4 +3542,10 @@ test "a let in a test block is put right, and nowhere else" {
   expect not fixed.text.contains("let y")
   expect slips_mended("m.py", {text: old, problems: []}).text == old
   expect edit_rules("m.kos").contains("never `let`")
+}
+test "a method from another language is told with its Kosika form" {
+  said = engine_said({text: "x", problems: []}, {problems: ["it is not valid Kosika: unknown method: 'Text' has no method 'drop_last'; available: drop, take"]})
+  expect said.text == ""
+  expect said.problems[0].contains("t.take(t.length() - n)")
+  expect method_hint("Expected 'expect' at 3:1") == ""
 }
