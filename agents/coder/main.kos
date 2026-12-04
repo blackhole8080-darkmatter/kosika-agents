@@ -1097,7 +1097,16 @@ fn edit_rules(path: Text) -> Text {
 
 // What models used to other languages most often get wrong in Kosika.
 fn kosika_slips() -> Text {
-  return "\nIn Kosika: a list made with `for x in xs { ... }` holds one value per item, written as an expression such as `if c { a } else { b }`; never `return` inside it (a `where` keeps only some items). Inside a test block, name a value with `name = value`, never `let`."
+  return "\nIn Kosika: a list made with `for x in xs { ... }` holds one value per item, written as an expression such as `if c { a } else { b }`; never `return` inside it (a `where` keeps only some items). Inside a test block, name a value with `name = value`, never `let`. Names are snake_case. Text has only these methods: " + text_methods() + "; to drop the last n characters write `t.take(t.length() - n)`. A list has only these: " + list_methods() + "; append gives a new list. No other method exists."
+}
+
+// The methods Kosika's engine knows, as its own refusal lists them.
+fn text_methods() -> Text {
+  return "capitalize, chars, contains, count, drop, ends_with, index_of, is_empty, length, lines, lower, pad_left, pad_right, repeat, replace, reverse, slice, split, starts_with, take, title, to_number, trim, trim_end, trim_start, upper, words"
+}
+
+fn list_methods() -> Text {
+  return "append, average, concat, contains, count, drop, first, group_by, index_of, is_empty, last, length, max, max_by, min, min_by, reverse, slice, sort, sort_by, sum, sum_by, take, unique"
 }
 
 // Where a FIND that is not in the file went wrong, to tell the model: its
