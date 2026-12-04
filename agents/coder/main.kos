@@ -1092,7 +1092,7 @@ fn edit_task(task: Task, path: Text, old: Text, drafted: Drafted, failure: Text,
 }
 
 fn edit_rules(path: Text) -> Text {
-  return "Change " + path + " with edits; do not write it again. Answer with one or more blocks of exactly this shape, and nothing else:\n<<<<<<< FIND\nwhole lines copied exactly from the file, enough of them to be found in one place only\n=======\nthe lines to put in their place\n>>>>>>> REPLACE\nTo add something new, FIND the lines beside where it goes and REPLACE them with those same lines and the new ones. Keep the file's indentation. Never put the line \"" + left_out() + "\" in a FIND."
+  return "Change " + path + " with edits; do not write it again. Answer with one or more blocks of exactly this shape, and nothing else:\n<<<<<<< FIND\nwhole lines copied exactly from the file, enough of them to be found in one place only\n=======\nthe lines to put in their place\n>>>>>>> REPLACE\nTo add something new, FIND the lines beside where it goes and REPLACE them with those same lines and the new ones. To add lines at the very end of the file, leave FIND empty: nothing between <<<<<<< FIND and =======. Give one block for each change the task asks for. Keep the file's indentation. Never put the line \"" + left_out() + "\" in a FIND."
 }
 
 // Where a FIND that is not in the file went wrong, to tell the model: its
@@ -1188,8 +1188,14 @@ fn keys_twice_now(old: Text, now: Text) -> Text[] {
 fn apply_one(text: Text, find: Text[], put: Text[], n: Number) -> Patched {
   let seek = find.join("\n")
   let label = "edit " + n.to_text()
-  if seek.trim().is_empty() { return {text: text, problems: [label + " has nothing in its FIND"]} }
   if put.join("\n").contains(left_out()) { return {text: text, problems: [label + " puts the line \"" + left_out() + "\" into the file; that line only marks what was not shown to you, so REPLACE must hold real lines only"]} }
+  // An empty FIND adds its lines at the very end of the file: a long file's
+  // end is often not shown, and a test is most often added there.
+  if seek.trim().is_empty() {
+    let added = put.join("\n").trim()
+    if added.is_empty() { return {text: text, problems: [label + " has nothing in its FIND and nothing in its REPLACE"]} }
+    return {text: (if text.ends_with("\n") { text } else { text + "\n" }) + "\n" + added + "\n", problems: []}
+  }
   let times = text.count(seek)
   if times == 0 { return {text: text, problems: [label + "'s FIND is not in the file: " + near(text, find)]} }
   if times > 1 { return {text: text, problems: [label + "'s FIND is in " + times.to_text() + " places; give it more lines, so it is in one"]} }
@@ -3463,4 +3469,11 @@ test "an edit that leaves out code the request gave word for word is sent back" 
   whole: Patched = {text: half.text + "\ntest \"b is two\" {\n  expect b() == 2\n}\n", problems: []}
   expect with_pastes(request, whole).problems == []
   expect with_pastes("make it faster", half).text == half.text
+}
+test "an empty FIND adds its lines at the end of the file" {
+  old = "fn a() -> Number {\n  return 1\n}\n"
+  end = patched(old, "<<<<<<< FIND\n=======\ntest \"a is one\" { expect a() == 1 }\n>>>>>>> REPLACE")
+  expect end.problems == []
+  expect end.text == old + "\ntest \"a is one\" { expect a() == 1 }\n"
+  expect patched(old, "<<<<<<< FIND\n=======\n\n>>>>>>> REPLACE").problems[0].contains("nothing in its REPLACE")
 }
