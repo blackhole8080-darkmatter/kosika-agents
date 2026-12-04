@@ -410,6 +410,16 @@ def main() -> None:
     for left in [*after.rglob("*.jsonl"), *after.rglob("*.exe")]:
         if not (before / left.relative_to(after)).exists():
             left.unlink(missing_ok=True)
+    # Kosika keeps each standard file twice, kosika/std and native/std, byte
+    # for byte. Copying is not the model's job: models forget it, so the
+    # driver does it, for every changed kosika/std/X.kos the Go engine keeps
+    # (or a new one), before the change is judged.
+    for name in changed_files(before, after):
+        if name.startswith("kosika/std/") and name.endswith(".kos"):
+            twin = Path("native/std") / name[len("kosika/std/"):]
+            if (before / twin).exists() or not (before / name).exists():
+                (after / twin).parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(after / name, after / twin)
     files = changed_files(before, after)
     diff = subprocess.run(
         ["git", "diff", "--no-index", "--no-prefix", "before", "kosika"],
