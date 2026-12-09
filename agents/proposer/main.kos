@@ -1,0 +1,164 @@
+// Proposer: reads what Kosika already knows is wrong or unchecked and writes
+// a short ranked list of things worth doing next. It only proposes.
+//
+//   kosika test main.kos
+//   kosika run main.kos --input said.json
+//
+// where said.json holds {"msg": {"text": "FAIL: cards page has no dark mode\nuntested: lookout with a real site"}}.
+//
+// Paste any mix of lines, one thing per line:
+//   FAIL: ...        a checker or test that fails now        (ranked first)
+//   untested: ...    something shipped without a real test   (second)
+//   gap: ...         a test that is missing                  (third)
+//   todo: ...        anything else                           (last)
+// Lines that start with none of these are ignored. The same thing said twice
+// counts as one proposal with more evidence, and moves up its group.
+//
+// What it is. Plain Kosika code, no model: the ranking is fixed and the same
+// input always gives the same list. It never writes, moves, runs or sends
+// anything, and it has no tools. What it cannot do: it does not read your
+// repository or run checkers itself, so it ranks only what you paste in, and
+// the size guess is a rule of thumb by kind, not a measurement.
+
+record Msg { text: Text }
+record Said { text: Text }
+record Item { title: Text kind: Text weight: Number size: Text mentions: Number rank: Number }
+
+fn px_kind(line: Text) -> Text {
+  let head = line.trim().lower()
+  if head.starts_with("fail") { return "fix" }
+  if head.starts_with("untested") { return "test it" }
+  if head.starts_with("gap") { return "add a test" }
+  if head.starts_with("todo") { return "do" }
+  return ""
+}
+
+fn px_weight(kind: Text) -> Number {
+  if kind == "fix" { return 5 }
+  if kind == "test it" { return 3 }
+  if kind == "add a test" { return 2 }
+  return 1
+}
+
+fn px_size(kind: Text) -> Text {
+  if kind == "fix" { return "small, one patch" }
+  if kind == "add a test" { return "small, tests only" }
+  if kind == "test it" { return "medium, needs a real run" }
+  return "unknown"
+}
+
+// The words after the first colon, or after the first word when there is none.
+fn px_title(line: Text) -> Text {
+  let t = line.trim()
+  let colon = t.index_of(":").or(-1)
+  if colon >= 0 and colon < 12 { return t.slice(colon + 1, t.length()).trim() }
+  let words = t.words()
+  return words.drop(1).join(" ").trim()
+}
+
+fn px_key(title: Text) -> Text {
+  return title.lower().trim_marks(" .")
+}
+
+fn px_items(text: Text) -> Item[] {
+  var out: Item[] = []
+  var seen: Text[] = []
+  for line in text.lines() {
+    let kind = px_kind(line)
+    let title = px_title(line)
+    if kind != "" and title != "" {
+      let key = kind + "|" + px_key(title)
+      if not seen.contains(key) {
+        seen = seen.append(key)
+        out = out.append({title: title, kind: kind, weight: px_weight(kind), size: px_size(kind), mentions: 1, rank: 0})
+      }
+    }
+  }
+  return out
+}
+
+fn px_count(text: Text, item: Item) -> Number {
+  var n = 0
+  for line in text.lines() {
+    if px_kind(line) == item.kind and px_key(px_title(line)) == px_key(item.title) { n = n + 1 }
+  }
+  return n
+}
+
+fn px_ranked(text: Text) -> Item[] {
+  var scored: Item[] = []
+  for item in px_items(text) {
+    let m = px_count(text, item)
+    scored = scored.append({title: item.title, kind: item.kind, weight: item.weight, size: item.size, mentions: m, rank: 0 - (item.weight * 100 + m)})
+  }
+  return scored.sort_by(field: "rank")
+}
+
+fn px_line(n: Number, item: Item) -> Text {
+  let seen = if item.mentions > 1 { ", seen " + item.mentions.to_text() + " times" } else { "" }
+  return n.to_text() + ". " + item.title + "\n   " + item.kind + " | size: " + item.size + seen
+}
+
+fn px_write(text: Text) -> Text {
+  let top = px_ranked(text).take(5)
+  if top.is_empty() { return "Nothing to rank. Paste lines that start with FAIL, untested, gap or todo." }
+  var lines: Text[] = []
+  var n = 1
+  for item in top {
+    lines = lines.append(px_line(n, item))
+    n = n + 1
+  }
+  return "Proposals, best first (I only propose; nothing was changed):\n" + lines.join("\n")
+}
+
+workflow main(msg: Msg) -> Said {
+  said = {text: px_write(msg.text)}
+}
+
+test "failures come first, then untested, then gaps, then todo" {
+  a = px_ranked("todo: tidy\ngap: no test for x\nuntested: y on a real site\nFAIL: z breaks")
+  expect a.length() == 4
+  expect a[0].title == "z breaks"
+  expect a[1].title == "y on a real site"
+  expect a[2].title == "no test for x"
+  expect a[3].title == "tidy"
+}
+
+test "the same thing said twice is one proposal with more evidence" {
+  a = px_ranked("gap: no test for x\ngap: No test for X.\ngap: other")
+  expect a.length() == 2
+  expect a[0].title == "no test for x"
+  expect a[0].mentions == 2
+}
+
+test "more evidence wins inside a group" {
+  a = px_ranked("FAIL: a\nFAIL: b\nFAIL: b")
+  expect a[0].title == "b"
+}
+
+test "lines of no known kind are ignored" {
+  expect px_ranked("hello\nall good here\n").length() == 0
+  expect px_write("hello").starts_with("Nothing to rank")
+}
+
+test "only five are written" {
+  a = px_write("FAIL: 1\nFAIL: 2\nFAIL: 3\nFAIL: 4\nFAIL: 5\nFAIL: 6\nFAIL: 7")
+  expect a.contains("5. ")
+  expect not a.contains("6. ")
+}
+
+test "each proposal shows its kind and size, and the list says it only proposes" {
+  a = px_write("FAIL: cards page broken")
+  expect a.contains("1. cards page broken")
+  expect a.contains("fix | size: small, one patch")
+  expect a.contains("I only propose")
+}
+
+test "a line with a word before the colon is read, and one without a colon uses the rest" {
+  expect px_title("untested: lookout on a real site") == "lookout on a real site"
+  expect px_title("todo tidy the readme") == "tidy the readme"
+}
+
+test "the same words under a different kind stay separate" {
+  expect px_ranked("FAIL: x\ngap: x").length() == 2
+}

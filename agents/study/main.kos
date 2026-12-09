@@ -167,3 +167,67 @@ test "a note and a question meet however their words are inflected" {
   expect sd_stem("optics") == "optic"
   expect sd_note({text: "remember: Electronics 1: lab report on transistors due 7 November"}).words.contains("transistor")
 }
+
+test "the first word is the plain form of what the message starts with" {
+  expect sd_first("") == ""
+  expect sd_first("  Remember: x") == "remember"
+}
+
+test "remember, note and keep start a note, a question does not" {
+  expect sd_is_note({text: "note: lab on Friday"})
+  expect sd_is_note({text: "keep this: exam moved"})
+  expect sd_is_note({text: "remember"})
+  expect not sd_is_note({text: "what is a note in music"})
+}
+
+test "a course is only the part before an early colon" {
+  late = sd_note({text: "remember: this sentence is long enough to push the colon late: yes"})
+  expect late.course == ""
+  plain = sd_note({text: "remember the lab report"})
+  expect plain.course == ""
+  expect plain.text == "the lab report"
+}
+
+test "a note's key is cut at 120 characters, an empty note asks what to keep" {
+  long = (for i in [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13] { "0123456789" }).join("")
+  expect sd_key({text: long, course: "", words: ""}).length() == 120
+  expect sd_kept({text: "", course: "", words: ""}).text.starts_with("Tell me what to keep")
+}
+
+test "the notes handed to the tutor are listed, or said to be none" {
+  expect sd_notes_text([]) == "(no notes about this)"
+  expect sd_notes_text(["a", "b"]) == "- a\n- b"
+}
+
+test "the tutor is told never to invent notes or describe the picture" {
+  expect sd_task().contains("never invent notes")
+  expect sd_task().contains("do not describe a picture")
+}
+
+test "a kept note is used by a question about it, and an unrelated note is not" {
+  one = main({text: "remember: Physics 2: exam on 12 December covers waves and optics"})
+  two = main({text: "remember: Dentist appointment on Monday at nine"})
+  answers tutor: [{text: "Waves carry energy. Your exam covers them."}]
+  a = main({text: "explain waves for my exam"})
+  expect a.notes.length() == 1
+  expect a.notes[0].contains("waves and optics")
+}
+
+test "asked for a quiz, it answers and draws a quiz" {
+  answers tutor: [{text: "Here is a quiz."}]
+  a = main({text: "quiz me on optics"})
+  expect a.kind == "quiz"
+}
+
+test "a question is answered in words and drawn beside the answer" {
+  answers tutor: [{text: "A transistor is a switch made of silicon. Example: it turns a lamp on."}]
+  a = main({text: "how does a transistor work"})
+  expect a.text.starts_with("A transistor is a switch")
+  expect a.kind != ""
+}
+
+test "when the tutor gives nothing the picture is still shown, and it says so" {
+  answers tutor: [{text: ""}]
+  a = main({text: "how does a transistor work"})
+  expect a.text.starts_with("I could not get an answer in words")
+}

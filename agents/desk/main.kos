@@ -100,6 +100,20 @@ test "the answer names the files it came from, once each" {
   expect b.text == "Nothing here says."
 }
 
+test "a source's line number is dropped and a file is named once" {
+  a = tell({answer: "It is in the notes.", sources: ["a/b.md:12", "a/b.md:30", "c.txt"]})
+  expect a.text == "It is in the notes.\nFrom: a/b.md, c.txt"
+}
+
+test "an answer with only blank sources names none" {
+  a = tell({answer: "Nothing here says.", sources: ["", "  ", ":4"]})
+  expect a.text == "Nothing here says."
+}
+
+test "the question is taken without its outer spaces" {
+  expect question({text: "  When is my exam?  "}).text == "When is my exam?"
+}
+
 // ------------------------------------------------------------------ evals
 // These ask a real model. Run them with:
 //   kosika measure main.kos --model qwen/qwen3.8-27b --model-url https://api.groq.com/openai/v1
