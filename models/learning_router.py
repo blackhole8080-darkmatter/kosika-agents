@@ -30,6 +30,7 @@ from pathlib import Path
 
 import socket
 
+import kosika_gate
 import router as base
 import smarter
 
@@ -162,6 +163,42 @@ class LearningRouter(base.Router):
         self.ledger = ledger
         self.local = threading.local()
         self.kept = smarter.Kept()
+        self._gate: tuple | None = None
+
+    def gate_tools(self) -> tuple:
+        """Kosika's checker and mender for programs in replies, found once:
+        (check, mend), or (None, None) when the gate is off or no engine."""
+        if self._gate is None:
+            found = engine() if kosika_gate.enabled() else None
+            if found is None:
+                self._gate = (None, None)
+            else:
+                self._gate = (kosika_gate.engine_check(found), kosika_gate.load_mend(NATIVE.parent))
+        return self._gate
+
+    def problem(self, body: dict, reply: dict) -> str | None:
+        """The usual checks, then Kosika's own: a whole Kosika program in the
+        reply must check, after Kosika mends its shape if it can. A program
+        that does not check sends the request to the next model."""
+        wrong = base.Router.problem(body, reply)
+        if wrong is not None or getattr(self.local, "kind", "plain") == "edit":
+            return wrong
+        check, mend = self.gate_tools()
+        if check is None:
+            return None
+        message = reply["choices"][0]["message"]
+        text = message.get("content") or ""
+        if not kosika_gate.programs(text):
+            return None
+        verdict = kosika_gate.gate(text, check, mend)
+        if not verdict.ok:
+            if getattr(self.local, "unchecked", None) is None:
+                self.local.unchecked = reply
+            return verdict.why
+        if verdict.mended:
+            message["content"] = verdict.text
+            reply["kosika_mended"] = list(verdict.mended)
+        return None
 
     def ask(self, name: str, body: dict) -> dict:
         """One model's answer; for an edit, from a model given `tries` in
@@ -202,6 +239,7 @@ class LearningRouter(base.Router):
         self.local.body = body
         self.local.kind = kind_of(body)
         self.local.best = None
+        self.local.unchecked = None
         began = time.time()
         kept = self.kept.find(body)
         if kept is not None:
@@ -211,6 +249,14 @@ class LearningRouter(base.Router):
             base.Router.write(self, "kept", "answered before, and it passed", [{"model": "kept", "status": 200, "ms": 0}], began, True)
             return 200, kept
         code, reply = super().answer(body)
+        unchecked = getattr(self.local, "unchecked", None)
+        if code != 200 and unchecked is not None:
+            # Every model's program failed Kosika's check: hand back the
+            # first one, marked, so the asker's own repair loop can work
+            # from it rather than from nothing. It is not remembered.
+            unchecked["model"] = base.NAME
+            unchecked["kosika_unchecked"] = True
+            return 200, unchecked
         if code == 200:
             self.kept.heard(body, reply, getattr(self.local, "model", ""))
         return code, reply
