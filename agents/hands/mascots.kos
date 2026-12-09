@@ -1,5 +1,7 @@
 // Each agent's name and mascot, drawn and animated by Kosika: Kosi the sun,
-// Nova the fox, Quark the owl and Comet the hare, each in its agent's own
+// Nova the fox, Quark the owl, Comet the hare, Ada the spider, Inky the
+// octopus, Pica the magpie, Lyra the bee, Bandit the raccoon, Monty the
+// meerkat, Memo the elephant and Fetch the dog, each in its agent's own
 // colour. An agent without a mascot here is drawn as a spark with its own
 // name, until it is given one.
 //
@@ -28,12 +30,20 @@ fn mascots() -> Mascot[] {
     {agent: "Kosika", nickname: "Kosi", creature: "sun", line: "warm and steady; keeps the whole team going"},
     {agent: "coder-1", nickname: "Nova", creature: "fox", line: "quick and clever; writes the code"},
     {agent: "coder-2", nickname: "Quark", creature: "owl", line: "watchful; looks closely and tests"},
-    {agent: "scout", nickname: "Comet", creature: "hare", line: "fast; runs ahead to read the web"}
+    {agent: "scout", nickname: "Comet", creature: "hare", line: "fast; runs ahead to read the web"},
+    {agent: "coder", nickname: "Ada", creature: "spider", line: "patient weaver; spins the code and tests it"},
+    {agent: "researcher", nickname: "Inky", creature: "octopus", line: "reaches deep; every answer with its quote"},
+    {agent: "gatherer", nickname: "Pica", creature: "magpie", line: "collects the bright bits and says where"},
+    {agent: "digest", nickname: "Lyra", creature: "bee", line: "tastes every paper, keeps the sweet part"},
+    {agent: "hands", nickname: "Bandit", creature: "raccoon", line: "busy paws; does the clicking and typing"},
+    {agent: "lookout", nickname: "Monty", creature: "meerkat", line: "stands tall; watches so you can rest"},
+    {agent: "study", nickname: "Memo", creature: "elephant", line: "forgets nothing you have learned"},
+    {agent: "desk", nickname: "Fetch", creature: "dog", line: "a nose for files; fetches what you mean"}
   ]
 }
 
 fn known_creatures() -> Text[] {
-  return ["sun", "fox", "owl", "hare", "spark"]
+  return ["sun", "fox", "owl", "hare", "spider", "octopus", "magpie", "bee", "raccoon", "meerkat", "elephant", "dog", "spark"]
 }
 
 fn mascot_states() -> Text[] {
@@ -146,12 +156,107 @@ fn spark(c: Text) -> Text {
     + f"<path d=\"M55 66 Q60 70 65 66\" stroke=\"{ink()}\" stroke-width=\"2\" fill=\"none\" stroke-linecap=\"round\"/>"
 }
 
+fn spider(c: Text) -> Text {
+  return f"<g class=\"mz-ear\"><path d=\"M46 44 Q34 30 26 34\" stroke=\"{c}\" stroke-width=\"3\" fill=\"none\" stroke-linecap=\"round\"/></g>"
+    + f"<g class=\"mz-ear mz-ear-r\"><path d=\"M74 44 Q86 30 94 34\" stroke=\"{c}\" stroke-width=\"3\" fill=\"none\" stroke-linecap=\"round\"/></g>"
+    + f"<path d=\"M44 52 Q28 48 20 56 M43 62 Q26 64 20 74 M46 72 Q32 80 28 90\" stroke=\"{c}\" stroke-width=\"3\" fill=\"none\" stroke-linecap=\"round\"/>"
+    + f"<path d=\"M76 52 Q92 48 100 56 M77 62 Q94 64 100 74 M74 72 Q88 80 92 90\" stroke=\"{c}\" stroke-width=\"3\" fill=\"none\" stroke-linecap=\"round\"/>"
+    + f"<circle cx=\"60\" cy=\"76\" r=\"21\" fill=\"{c}\"/><path d=\"M52 66 Q60 58 68 66 Q60 72 52 66 Z\" fill=\"{gold()}\" opacity=\".8\"/>"
+    + f"<circle cx=\"60\" cy=\"46\" r=\"13\" fill=\"{c}\"/>"
+    + eyes(52, 68, 46, 3.6)
+    + f"<circle cx=\"56\" cy=\"38\" r=\"1.6\" fill=\"{ink()}\"/><circle cx=\"64\" cy=\"38\" r=\"1.6\" fill=\"{ink()}\"/>"
+}
+
+fn octopus(c: Text) -> Text {
+  return f"<g class=\"mz-tail\"><path d=\"M40 84 Q28 96 34 106 M52 88 Q46 102 52 110 M68 88 Q74 102 68 110 M80 84 Q92 96 86 106\" stroke=\"{c}\" stroke-width=\"8\" fill=\"none\" stroke-linecap=\"round\"/>"
+    + f"<circle cx=\"33\" cy=\"100\" r=\"2\" fill=\"{cream()}\"/><circle cx=\"51\" cy=\"103\" r=\"2\" fill=\"{cream()}\"/><circle cx=\"69\" cy=\"103\" r=\"2\" fill=\"{cream()}\"/><circle cx=\"87\" cy=\"100\" r=\"2\" fill=\"{cream()}\"/></g>"
+    + f"<path d=\"M28 62 Q28 26 60 26 Q92 26 92 62 Q92 78 60 78 Q28 78 28 62 Z\" fill=\"{c}\"/>"
+    + f"<ellipse cx=\"60\" cy=\"70\" rx=\"16\" ry=\"8\" fill=\"{cream()}\" opacity=\".5\"/>"
+    + eyes(47, 73, 56, 4.6)
+    + f"<path d=\"M54 68 Q60 73 66 68\" stroke=\"{ink()}\" stroke-width=\"2.2\" fill=\"none\" stroke-linecap=\"round\"/>"
+}
+
+fn magpie(c: Text) -> Text {
+  return f"<g class=\"mz-tail\"><path d=\"M40 92 Q22 108 8 112 Q26 98 34 84 Z\" fill=\"{ink()}\" opacity=\".75\"/><path d=\"M42 90 Q28 104 16 110\" stroke=\"{c}\" stroke-width=\"2\" fill=\"none\" opacity=\".6\"/></g>"
+    + f"<ellipse cx=\"60\" cy=\"82\" rx=\"20\" ry=\"23\" fill=\"{c}\"/><ellipse cx=\"60\" cy=\"88\" rx=\"11\" ry=\"13\" fill=\"{cream()}\"/>"
+    + f"<path d=\"M44 74 Q36 88 46 98 Q42 84 50 76 Z\" fill=\"{ink()}\" opacity=\".3\"/>"
+    + f"<circle cx=\"62\" cy=\"48\" r=\"17\" fill=\"{c}\"/>"
+    + f"<path d=\"M76 46 L92 50 L76 55 Z\" fill=\"{gold()}\"/>"
+    + eyes(54, 70, 46, 3.4)
+    + f"<circle cx=\"50\" cy=\"56\" r=\"3.5\" fill=\"{blush()}\" opacity=\".6\"/>"
+}
+
+fn bee(c: Text) -> Text {
+  return f"<ellipse cx=\"44\" cy=\"42\" rx=\"15\" ry=\"9\" fill=\"{white()}\" opacity=\".45\" transform=\"rotate(-18 44 42)\"/><ellipse cx=\"76\" cy=\"42\" rx=\"15\" ry=\"9\" fill=\"{white()}\" opacity=\".45\" transform=\"rotate(18 76 42)\"/>"
+    + f"<ellipse cx=\"60\" cy=\"74\" rx=\"25\" ry=\"29\" fill=\"{c}\"/>"
+    + f"<path d=\"M38 62 Q60 72 82 62 L82 68 Q60 78 38 68 Z\" fill=\"{ink()}\" opacity=\".3\"/><path d=\"M36 78 Q60 88 84 78 L84 84 Q60 94 36 84 Z\" fill=\"{ink()}\" opacity=\".3\"/>"
+    + f"<g class=\"mz-ear\"><path d=\"M50 48 Q44 32 36 30\" stroke=\"{ink()}\" stroke-width=\"2.4\" fill=\"none\" stroke-linecap=\"round\"/><circle cx=\"36\" cy=\"30\" r=\"3\" fill=\"{gold()}\"/></g>"
+    + f"<g class=\"mz-ear mz-ear-r\"><path d=\"M70 48 Q76 32 84 30\" stroke=\"{ink()}\" stroke-width=\"2.4\" fill=\"none\" stroke-linecap=\"round\"/><circle cx=\"84\" cy=\"30\" r=\"3\" fill=\"{gold()}\"/></g>"
+    + eyes(49, 71, 58, 4)
+    + f"<path d=\"M54 68 Q60 74 66 68\" stroke=\"{ink()}\" stroke-width=\"2.2\" fill=\"none\" stroke-linecap=\"round\"/>"
+    + f"<circle cx=\"43\" cy=\"66\" r=\"3.6\" fill=\"{blush()}\" opacity=\".7\"/><circle cx=\"77\" cy=\"66\" r=\"3.6\" fill=\"{blush()}\" opacity=\".7\"/>"
+}
+
+fn raccoon(c: Text) -> Text {
+  return f"<g class=\"mz-tail\"><path d=\"M82 92 Q108 84 104 58 Q98 76 84 78 Z\" fill=\"{c}\"/><path d=\"M96 82 Q100 74 98 66 M90 86 Q95 79 93 71\" stroke=\"{ink()}\" stroke-width=\"4\" opacity=\".5\" stroke-linecap=\"round\"/></g>"
+    + f"<ellipse cx=\"58\" cy=\"92\" rx=\"22\" ry=\"17\" fill=\"{c}\"/>"
+    + f"<g class=\"mz-ear\"><path d=\"M36 46 L32 22 L52 34 Z\" fill=\"{c}\"/><path d=\"M40 40 L38 29 L48 35 Z\" fill=\"{ink()}\" opacity=\".4\"/></g>"
+    + f"<g class=\"mz-ear mz-ear-r\"><path d=\"M84 46 L88 22 L68 34 Z\" fill=\"{c}\"/><path d=\"M80 40 L82 29 L72 35 Z\" fill=\"{ink()}\" opacity=\".4\"/></g>"
+    + f"<circle cx=\"60\" cy=\"60\" r=\"27\" fill=\"{c}\"/>"
+    + f"<path d=\"M34 52 Q60 40 86 52 Q84 64 60 62 Q36 64 34 52 Z\" fill=\"{ink()}\" opacity=\".55\"/>"
+    + f"<ellipse cx=\"60\" cy=\"72\" rx=\"12\" ry=\"9\" fill=\"{cream()}\"/>"
+    + eyes(48, 72, 54, 4)
+    + f"<ellipse cx=\"60\" cy=\"67\" rx=\"4\" ry=\"3\" fill=\"{ink()}\"/>"
+}
+
+fn meerkat(c: Text) -> Text {
+  return f"<g class=\"mz-tail\"><path d=\"M74 100 Q96 100 100 112\" stroke=\"{c}\" stroke-width=\"5\" fill=\"none\" stroke-linecap=\"round\"/></g>"
+    + f"<ellipse cx=\"58\" cy=\"76\" rx=\"18\" ry=\"33\" fill=\"{c}\"/><ellipse cx=\"58\" cy=\"84\" rx=\"10\" ry=\"21\" fill=\"{cream()}\"/>"
+    + f"<ellipse cx=\"50\" cy=\"72\" rx=\"4\" ry=\"7\" fill=\"{c}\"/><ellipse cx=\"66\" cy=\"72\" rx=\"4\" ry=\"7\" fill=\"{c}\"/>"
+    + f"<circle cx=\"46\" cy=\"26\" r=\"4\" fill=\"{ink()}\" opacity=\".4\"/><circle cx=\"70\" cy=\"26\" r=\"4\" fill=\"{ink()}\" opacity=\".4\"/>"
+    + f"<circle cx=\"58\" cy=\"40\" r=\"15\" fill=\"{c}\"/>"
+    + f"<ellipse cx=\"51\" cy=\"38\" rx=\"6\" ry=\"6.5\" fill=\"{ink()}\" opacity=\".3\"/><ellipse cx=\"65\" cy=\"38\" rx=\"6\" ry=\"6.5\" fill=\"{ink()}\" opacity=\".3\"/>"
+    + eyes(51, 65, 38, 3.4)
+    + f"<ellipse cx=\"58\" cy=\"48\" rx=\"3\" ry=\"2.2\" fill=\"{ink()}\"/>"
+}
+
+fn elephant(c: Text) -> Text {
+  return f"<g class=\"mz-ear\"><ellipse cx=\"28\" cy=\"52\" rx=\"15\" ry=\"19\" fill=\"{c}\"/><ellipse cx=\"30\" cy=\"54\" rx=\"9\" ry=\"12\" fill=\"{blush()}\" opacity=\".5\"/></g>"
+    + f"<g class=\"mz-ear mz-ear-r\"><ellipse cx=\"88\" cy=\"52\" rx=\"15\" ry=\"19\" fill=\"{c}\"/><ellipse cx=\"86\" cy=\"54\" rx=\"9\" ry=\"12\" fill=\"{blush()}\" opacity=\".5\"/></g>"
+    + f"<ellipse cx=\"60\" cy=\"80\" rx=\"27\" ry=\"24\" fill=\"{c}\"/>"
+    + f"<circle cx=\"58\" cy=\"52\" r=\"21\" fill=\"{c}\"/>"
+    + f"<g class=\"mz-tail\"><path d=\"M58 64 Q54 84 62 96 Q66 102 62 106\" stroke=\"{c}\" stroke-width=\"10\" fill=\"none\" stroke-linecap=\"round\"/></g>"
+    + f"<path d=\"M40 66 Q36 76 42 78\" stroke=\"{white()}\" stroke-width=\"3.4\" fill=\"none\" stroke-linecap=\"round\"/>"
+    + eyes(47, 67, 48, 3.4)
+    + f"<ellipse cx=\"44\" cy=\"102\" rx=\"8\" ry=\"6\" fill=\"{cream()}\" opacity=\".6\"/><ellipse cx=\"76\" cy=\"102\" rx=\"8\" ry=\"6\" fill=\"{cream()}\" opacity=\".6\"/>"
+}
+
+fn dog(c: Text) -> Text {
+  return f"<g class=\"mz-tail\"><path d=\"M84 86 Q102 76 100 62\" stroke=\"{c}\" stroke-width=\"6\" fill=\"none\" stroke-linecap=\"round\"/></g>"
+    + f"<ellipse cx=\"58\" cy=\"92\" rx=\"23\" ry=\"16\" fill=\"{c}\"/>"
+    + f"<g class=\"mz-ear\"><ellipse cx=\"34\" cy=\"52\" rx=\"8\" ry=\"15\" fill=\"{ink()}\" opacity=\".35\" transform=\"rotate(14 34 52)\"/></g>"
+    + f"<g class=\"mz-ear mz-ear-r\"><ellipse cx=\"86\" cy=\"52\" rx=\"8\" ry=\"15\" fill=\"{ink()}\" opacity=\".35\" transform=\"rotate(-14 86 52)\"/></g>"
+    + f"<circle cx=\"60\" cy=\"56\" r=\"25\" fill=\"{c}\"/>"
+    + f"<ellipse cx=\"60\" cy=\"66\" rx=\"12\" ry=\"9\" fill=\"{cream()}\"/>"
+    + eyes(48, 72, 50, 4)
+    + f"<ellipse cx=\"60\" cy=\"61\" rx=\"4.5\" ry=\"3.2\" fill=\"{ink()}\"/>"
+    + f"<path d=\"M56 68 Q60 76 64 68 Q62 76 60 76 Q58 76 56 68 Z\" fill=\"{blush()}\"/>"
+}
+
 fn creature(kind: Text, c: Text) -> Text {
   return match kind {
     case "sun" { sun(c) }
     case "fox" { fox(c) }
     case "owl" { owl(c) }
     case "hare" { hare(c) }
+    case "spider" { spider(c) }
+    case "octopus" { octopus(c) }
+    case "magpie" { magpie(c) }
+    case "bee" { bee(c) }
+    case "raccoon" { raccoon(c) }
+    case "meerkat" { meerkat(c) }
+    case "elephant" { elephant(c) }
+    case "dog" { dog(c) }
     case _ { spark(c) }
   }
 }
@@ -223,6 +328,20 @@ fn mascot_css() -> Text {
     + motion_quiet()
 }
 
+
+// The colour an agent's kit asks for (kits.kos), kept here by hand because
+// kit.kos already imports this file, so this file cannot import kits.kos.
+// "" for an agent with no kit: colour_for falls back to the board's hue.
+fn kit_colour(agent: Text) -> Text {
+  return match agent {
+    case "Kosika" { "amber" }
+    case "coder-1" { "pink" }
+    case "coder-2" { "sky" }
+    case "scout" { "mint" }
+    case _ { "" }
+  }
+}
+
 // Every mascot in every state, on one page, to look at them all.
 //   kosika run mascots.kos --workflow sheet --input '{"s": {"title": "Kosika mascots"}}'
 record Sheet { title: Text }
@@ -230,14 +349,11 @@ record Picture { html: Text }
 
 fn sheet_page(title: Text) -> Text {
   let names = (for m in mascots() { m.agent }).append("helper")
-  let colours = (for name in ["amber", "pink", "sky", "mint", "violet"] { look(name) })
   var rows: Text[] = []
-  var at = 0
   for agent in names {
-    let c = colours[at]
+    let c = colour_for(agent, kit_colour(agent))
     let cells = (for state in mascot_states() { f"<figure>{mascot_svg(agent, c, state, 120)}<figcaption>{state}</figcaption></figure>" }).join("")
     rows = rows.append(f"<section style=\"--c:{c}\"><h2>{escaped_text(title_for(agent))}<small>{escaped_text(agent)} · {escaped_text(mascot_for(agent).line)}</small></h2><div class=\"row\">{cells}</div></section>")
-    at += 1
   }
   return "<!doctype html><html><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
     + f"<title>{escaped_text(title)}</title><style>" + look_vars() + sheet_css() + mascot_css() + "</style></head><body>"
@@ -263,6 +379,14 @@ test "every agent with a kit has a mascot, each with its own name" {
   expect title_for("scout") == "Comet the hare"
   expect title_for("Kosika") == "Kosi the sun"
   expect tag_for("coder-1") == "Nova"
+  expect title_for("coder") == "Ada the spider"
+  expect title_for("researcher") == "Inky the octopus"
+  expect title_for("gatherer") == "Pica the magpie"
+  expect title_for("digest") == "Lyra the bee"
+  expect title_for("hands") == "Bandit the raccoon"
+  expect title_for("lookout") == "Monty the meerkat"
+  expect title_for("study") == "Memo the elephant"
+  expect title_for("desk") == "Fetch the dog"
 }
 
 test "an agent without a mascot is a spark with its own name" {
