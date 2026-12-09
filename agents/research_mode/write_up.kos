@@ -1,0 +1,69 @@
+// Write-up: takes the tagged lines research_mode checked and has a model
+// say them as a short paragraph. It is a separate program so research_mode
+// needs no model and no key. Without a model the lines are given back as
+// they are.
+//
+// kosika run write_up.kos --workflow main --input lines.json --model qwen2.5:7b --model-protocol ollama
+//
+// where lines.json holds {"said": {"question": "...", "lines": "- claim [tag]\n- ..."}}
+
+record Said { question: Text lines: Text }
+record Done { text: Text by: Text }
+record Ask { task: Text question: Text lines: Text }
+record Written { text: Text }
+
+model writer {
+  input: Ask
+  output: Written as text
+  parameters: {
+    temperature: 0.2
+    max_output_tokens: 600
+  }
+}
+
+fn task() -> Text {
+  return "Answer the question in two to four plain sentences using only the checked lines. Say what several sites agree on, what only one site says, and what they dispute, in words. Add nothing the lines do not say."
+}
+
+fn none() -> Written { return {text: ""} }
+
+// The words are kept only if they stay inside the lines: every number in the
+// paragraph must appear in the lines.
+fn grounded(said: Said, w: Written) -> Bool {
+  if w.text.trim().length() < 20 { return false }
+  for word in w.text.words() {
+    let n = word.trim_marks("?!.,;:\"'()[]%")
+    if n.length() >= 2 and "0123456789".contains(n.take(1)) and not said.lines.contains(n) { return false }
+  }
+  return true
+}
+
+fn finish(said: Said, w: Written) -> Done {
+  if grounded(said, w) { return {text: w.text.trim(), by: "model, numbers checked against the lines"} }
+  return {text: said.lines, by: "the checked lines as they are (no model answer, or it added a number)"}
+}
+
+workflow main(said: Said) -> Done {
+  budget 2 model calls, 120 seconds
+  w   = use_model writer(task(), said.question, said.lines) retry 1 otherwise none()
+  out = finish(said, w)
+}
+
+test "a model paragraph that keeps to the lines is used" {
+  answers writer: [{text: "Six sites agree it was April 10, 2019, when the first image was shown."}]
+  d = main({question: "when was the first black hole image", lines: "- April 10, 2019: First look at a black hole [CONFIRMED by 6 sites]"})
+  expect d.by.starts_with("model")
+}
+
+test "a paragraph with a number the lines do not hold is refused" {
+  answers writer: [{text: "Six sites agree it was 2017, when the first image was shown."}]
+  d = main({question: "when", lines: "- April 10, 2019: First look [CONFIRMED by 6 sites]"})
+  expect d.by.starts_with("the checked lines")
+  expect d.text.contains("2019")
+}
+
+test "no model answer gives the lines back" {
+  answers writer: [{text: ""}]
+  d = main({question: "when", lines: "- a claim [single source (x.org)]"})
+  expect d.text == "- a claim [single source (x.org)]"
+}

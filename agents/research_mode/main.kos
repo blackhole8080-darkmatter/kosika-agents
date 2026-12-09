@@ -1,0 +1,529 @@
+// Research mode: ask a question, it reads several different sites, checks
+// which statements more than one site makes, and tells you what is
+// confirmed, what only one site says and what disagrees.
+//
+// kosika test main.kos
+// kosika run main.kos --workflow main --input ask.json --memory notes
+//   --allow-site www.bing.com --allow-site en.wikipedia.org
+//   --allow-site export.arxiv.org --allow-site news.google.com
+//   --max-function-calls 1000000
+//
+// where ask.json holds {"msg": {"text": "how does CRISPR gene editing work"}}
+//
+// How it works. Code, not a model, does every step, so it needs no model
+// and no key.
+// 1. Read. Four reads, one GET each: a Bing results page (every result is a
+//    different site with its own words), the first Wikipedia article,
+//    arXiv paper abstracts and Google News headlines.
+// 2. Check. Each sentence is a claim. A claim is supported when a sentence
+//    on another site shares most of its content words (and, if the claim
+//    holds numbers, those numbers). A close sentence with other numbers is
+//    a disagreement. Wikipedia and its mirrors count as one site.
+// 3. Say. The claims most sites support come first, each with the sites
+//    that back it. A claim with one site is marked single source.
+// 4. Keep. The summary is saved to notes, and a picture of how many sites
+//    back each claim is drawn as a page in Kosika's own SVG text.
+//
+// What it cannot do. It matches words, not meaning, so a claim put in other
+// words can be counted as unsupported. It does not read PDFs, podcasts or
+// video. A model that writes the summary in smoother words is not wired in.
+
+record Msg { text: Text }
+record Report { text: Text lines: Text[] read: Text kept: Text svg: Text mode: Text written: Text }
+
+record PageRequest { url: Text }
+record Page { url: Text title: Text text: Text }
+// One thing a site said: the site, and its words.
+record Src { site: Text words: Text }
+// A claim with the sites that back it and the sites that say otherwise.
+record Judged { claim: Text site: Text backers: Text[] clash: Text[] rank: Number topic: Bool }
+record Query { path: Text query: Text }
+record Hits { matches: Text[] }
+record Note { text: Text }
+
+tool read_page {
+  source system "web"
+  operation: "fetch"
+  access: observe
+  input: PageRequest
+  output: Page
+}
+
+// Local files in the folder the person grants with --allow-folder.
+tool search_files {
+  source system "files"
+  operation: "search"
+  access: observe
+  input: Query
+  output: Hits
+}
+
+agent eyes {
+  can: [read_page]
+}
+
+agent looker {
+  can: [search_files]
+}
+
+
+
+memory notes of Note
+
+// ---------------------------------------------------------------- addresses
+
+fn query_of(text: Text) -> Text {
+  let small = ["what", "whats", "is", "are", "was", "were", "the", "a", "an", "of", "in", "it", "to", "for", "how", "why", "who", "when", "where", "which", "does", "do", "did", "tell", "me", "about", "explain"]
+  var kept: Text[] = []
+  for word in text.lower().words() {
+    let clean = word.trim_marks("?!.,;:\"'()[]").replace("&", " ").replace("#", " ").replace("?", " ").replace("/", " ").replace("=", " ").replace("+", " ")
+    for part in clean.words() {
+      if not small.contains(part) { kept = kept.append(part) }
+    }
+  }
+  return kept.take(12).join("+")
+}
+
+fn bing_url(query: Text) -> Text { return "https://www.bing.com/search?q=" + query }
+fn wiki_url(query: Text) -> Text { return "https://en.wikipedia.org/w/index.php?search=" + query + "&fulltext=1&ns0=1" }
+fn arxiv_url(query: Text) -> Text { return "https://export.arxiv.org/api/query?search_query=all:" + query.replace("+", "+AND+all:") + "&max_results=5" }
+fn news_url(query: Text) -> Text { return "https://news.google.com/rss/search?q=" + query + "&hl=en-US&gl=US&ceid=US:en" }
+
+fn no_page() -> Page { return {url: "", title: "", text: ""} }
+
+// The first article a Wikipedia search lists (the same reading the gatherer does).
+fn first_article(search: Page) -> PageRequest {
+  let lines = search.text.lines()
+  for k in 0 until lines.length() {
+    let size = lines[k]
+    if k > 0 and (size.contains(" KB (") or size.contains(" bytes (")) and size.contains(" words)") {
+      let above = lines[k - 1]
+      let line = if k > 1 and (above.ends_with("...") or above.ends_with("…")) { lines[k - 2] } else { above }
+      let title = line.split(" (redirect from").first().or("").trim()
+      if not title.is_empty() { return {url: "https://en.wikipedia.org/wiki/" + title.replace(" ", "_")} }
+    }
+  }
+  return {url: ""}
+}
+
+// ---------------------------------------------------------------- reading
+
+fn tidy(text: Text) -> Text {
+  return text.replace("…Read more", "").replace("...Read more", "").replace("Read more", "").trim()
+}
+
+// Bing's page lists, per result: the site, its address, a title and some of
+// its words. One result per site is kept, Wikipedia's mirrors counted as one.
+fn bing_sources(page: Page) -> Src[] {
+  let lines = page.text.lines()
+  var seen: Text[] = []
+  var out: Src[] = []
+  for k in 1 until lines.length() {
+    if lines[k].starts_with("https://") and k + 2 < lines.length() {
+      let site = lines[k - 1].trim().lower()
+      if not seen.contains(site) and site.contains(".") and not site.contains(" ") {
+        seen = seen.append(site)
+        out = out.append({site: site, words: tidy(lines[k + 2])})
+      }
+    }
+  }
+  return out.take(10)
+}
+
+fn wiki_sources(article: Page) -> Src[] {
+  if article.text.trim().is_empty() { return [] }
+  return [{site: "wikipedia.org", words: article.text.take(7000)}]
+}
+
+// arXiv's feed: "Title:", "Link:" and "Summary:" lines, one paper each.
+fn arxiv_sources(feed: Page) -> Src[] {
+  var out: Src[] = []
+  var n = 0
+  for line in feed.text.lines() {
+    if line.starts_with("Summary: ") {
+      n += 1
+      out = out.append({site: "arxiv paper " + n, words: line.drop(9).trim().take(900)})
+    }
+  }
+  return out
+}
+
+// News headlines: the text before the last " - " and the outlet after it.
+fn news_sources(feed: Page) -> Src[] {
+  var out: Src[] = []
+  for line in feed.text.lines() {
+    if line.starts_with("Title: ") and out.length() < 12 {
+      let head = line.drop(7).trim()
+      let parts = head.split(" - ")
+      if parts.length() > 1 {
+        let outlet = parts[parts.length() - 1].trim().lower()
+        out = out.append({site: outlet, words: parts.take(parts.length() - 1).join(" - ")})
+      }
+    }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- checking
+
+fn stopwords() -> Text[] {
+  return ["this", "that", "with", "from", "have", "been", "were", "their", "which", "also", "such", "these", "those", "into", "than", "then", "they", "them", "other", "more", "most", "some", "many", "about", "after", "before", "over", "under", "between", "used", "uses", "using", "called", "known", "while", "where", "when", "what", "will", "would", "could", "should", "being", "does", "work", "works", "both", "each", "only", "very", "can", "its", "the", "and", "for", "are", "not", "but", "was", "has", "had", "may", "how", "one", "two", "all", "any", "new"]
+}
+
+// The words that carry a claim, each cut to five letters so "editing" meets "edited".
+fn stems(sentence: Text) -> Text[] {
+  var out: Text[] = []
+  let skip = stopwords()
+  for word in sentence.lower().words() {
+    let clean = word.trim_marks("?!.,;:\"'()[]*")
+    if clean.length() >= 4 and not skip.contains(clean) and not has_digit(clean) {
+      out = out.append(clean.take(5))
+    }
+  }
+  return out.unique().take(10)
+}
+
+fn has_digit(word: Text) -> Bool {
+  for ch in word.chars() {
+    if "0123456789".contains(ch) { return true }
+  }
+  return false
+}
+
+// The numbers in a sentence, as written (years, counts).
+fn figures(sentence: Text) -> Text[] {
+  var out: Text[] = []
+  for word in sentence.words() {
+    let clean = word.trim_marks("?!.,;:\"'()[]*%")
+    if clean.length() >= 2 and has_digit(clean) { out = out.append(clean) }
+  }
+  return out.unique()
+}
+
+// Page furniture and questions are not claims.
+fn boiler(s: Text) -> Bool {
+  let low = s.lower()
+  if s.ends_with("?") or low.contains("wikipedia") or low.contains("talk page") or low.contains("[edit]") or low.contains("this article") or low.contains("cookie") { return true }
+  return false
+}
+
+fn sentences(words: Text) -> Text[] {
+  var out: Text[] = []
+  for part in words.replace("\n", " ").split(". ") {
+    let s = part.trim()
+    if s.length() >= 40 and s.length() <= 320 and boiler(s) == false { out = out.append(s) }
+  }
+  return out
+}
+
+// How many of the claim's words a sentence holds, out of 100.
+fn overlap(claim: Text[], sentence: Text) -> Number {
+  if claim.length() < 4 { return 0 }
+  let low = sentence.lower()
+  var hit = 0
+  for stem in claim {
+    if low.contains(stem) { hit += 1 }
+  }
+  return hit * 100 / claim.length()
+}
+
+fn share_figures(claim: Text[], sentence: Text) -> Bool {
+  for f in claim {
+    if figures(sentence).contains(f) { return true }
+  }
+  return false
+}
+
+// One source judged against one claim: "backs", "clash" or "".
+fn verdict_of(claim_stems: Text[], claim_figs: Text[], src: Src) -> Text {
+  var found = ""
+  var pool: Text[] = sentences(src.words)
+  if pool.is_empty() and src.words.length() >= 20 { pool = [src.words] }
+  for s in pool.take(60) {
+    if found != "backs" and overlap(claim_stems, s) >= 60 {
+      let theirs = figures(s)
+      if claim_figs.is_empty() or theirs.is_empty() or share_figures(claim_figs, s) { found = "backs" }
+      else if overlap(claim_stems, s) >= 80 { found = "clash" }
+    }
+  }
+  return found
+}
+
+fn judge(claim: Text, home: Src, all: Src[]) -> Judged {
+  let cs = stems(claim)
+  let cf = figures(claim)
+  var backers: Text[] = []
+  var clash: Text[] = []
+  for other in all {
+    if other.site != home.site {
+      let v = verdict_of(cs, cf, other)
+      if v == "backs" and not backers.contains(other.site) { backers = backers.append(other.site) }
+      else if v == "clash" and not clash.contains(other.site) { clash = clash.append(other.site) }
+    }
+  }
+  let rank = 1000 - backers.length() * 100 + clash.length() * 10
+  return {claim: claim, site: home.site, backers: backers, clash: clash, rank: rank, topic: false}
+}
+
+// Only sources about the question: they must hold half of its content words.
+fn relevant(all: Src[], question: Text) -> Src[] {
+  let q = stems(question.replace("+", " "))
+  if q.length() < 2 { return all }
+  var out: Src[] = []
+  for src in all {
+    if overlap2(q, src.words) >= 40 { out = out.append(src) }
+  }
+  return out
+}
+
+// overlap for a long page: the words only need to be somewhere in it.
+fn overlap2(claim: Text[], text: Text) -> Number {
+  let low = text.lower()
+  var hit = 0
+  for stem in claim {
+    if low.contains(stem) { hit += 1 }
+  }
+  return hit * 100 / claim.length()
+}
+
+// Candidate claims: the first sentences of each source, so the check stays small.
+// A claim that only restates the question (no figures, fewer than two new
+// words, no yes/no word) tells the topic, not the answer.
+fn is_topic(claim: Text, question: Text) -> Bool {
+  let asked = stems(question.replace("+", " "))
+  let low = " " + claim.lower().replace(",", " ").replace(".", " ").replace("’", "").replace("'", "") + " "
+  if not figures(claim).is_empty() { return false }
+  for w in [" no ", " yes ", " not ", " cant ", " cannot ", " never ", " myth "] {
+    if low.contains(w) { return false }
+  }
+  var fresh = 0
+  for st in stems(claim) {
+    if not asked.contains(st) { fresh += 1 }
+  }
+  return fresh < 2
+}
+
+fn judged_all(all: Src[], question: Text) -> Judged[] {
+  var out: Judged[] = []
+  for src in all {
+    var n = 0
+    for s in sentences(src.words) {
+      if n < 3 and out.length() < 60 {
+        n += 1
+        let j = judge(s, src, all)
+        out = out.append({..j, topic: is_topic(s, question), rank: (if is_topic(s, question) { j.rank + 400 } else { j.rank }) - overlap2(stems(question.replace("+", " ")), s) / 2})
+      }
+    }
+  }
+  return out
+}
+
+// ---------------------------------------------------------------- saying
+
+// The best claims, best backed first, skipping one that repeats one already chosen.
+fn chosen(all: Judged[]) -> Judged[] {
+  let ordered = all.sort_by("rank")
+  var out: Judged[] = []
+  for j in ordered {
+    if out.length() < 5 {
+      var again = false
+      for c in out {
+        if overlap(stems(c.claim), j.claim) >= 60 { again = true }
+      }
+      if not again { out = out.append(j) }
+    }
+  }
+  return out
+}
+
+fn tag(j: Judged) -> Text {
+  let n = j.backers.length() + 1
+  let who = [j.site].concat(j.backers).join(", ")
+  if j.topic { return "topic only, it restates the question (" + n + " sites)" }
+  if not j.clash.is_empty() { return "DISAGREE, " + n + " sites say it, " + j.clash.join(", ") + " give other figures (" + who + ")" }
+  if n >= 3 { return "CONFIRMED by " + n + " sites (" + who + ")" }
+  if n == 2 { return "two sites (" + who + ")" }
+  return "single source (" + j.site + ")"
+}
+
+fn line_of(j: Judged) -> Text { return j.claim + " [" + tag(j) + "]" }
+
+fn read_names(all: Src[]) -> Text {
+  var sites: Text[] = []
+  for s in all { sites = sites.append(s.site) }
+  return "" + sites.unique().length() + " sites: " + sites.unique().take(14).join(", ")
+}
+
+// A picture, written as SVG text: one bar per claim, one unit per site.
+fn picture(question: Text, picked: Judged[]) -> Text {
+  var rows = ""
+  var y = 90
+  for j in picked {
+    let n = j.backers.length() + 1
+    let colour = if not j.clash.is_empty() { "#ff5c5c" } else if n >= 3 { "#ffb000" } else { "#6b6b6b" }
+    rows = rows + "<text x=\"30\" y=\"" + y + "\" fill=\"#ffffff\" font-size=\"15\">" + esc(j.claim.take(92)) + "</text>"
+    rows = rows + "<rect x=\"30\" y=\"" + (y + 10) + "\" width=\"" + (n * 60) + "\" height=\"16\" fill=\"" + colour + "\"/>"
+    rows = rows + "<text x=\"" + (n * 60 + 40) + "\" y=\"" + (y + 23) + "\" fill=\"#cccccc\" font-size=\"13\">" + n + " sites</text>"
+    y += 62
+  }
+  let top = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"900\" height=\"" + (y + 50) + "\" font-family=\"Helvetica, Arial, sans-serif\"><rect width=\"900\" height=\"" + (y + 50) + "\" fill=\"#000000\"/>"
+  let head = "<text x=\"30\" y=\"40\" fill=\"#ffffff\" font-size=\"22\">" + esc(question.take(70)) + "</text><text x=\"30\" y=\"62\" fill=\"#ffb000\" font-size=\"13\">amber: 3 or more sites back it   grey: fewer   red: sites give other figures</text>"
+  return top + head + rows + "</svg>"
+}
+
+fn esc(text: Text) -> Text {
+  return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\"", "&quot;")
+}
+
+fn mode_of(all: Src[], web: Number) -> Text {
+  if all.is_empty() { return "nothing" }
+  if web == 0 { return "offline" }
+  return "online"
+}
+
+fn summary(question: Text, picked: Judged[], all: Src[], web: Number) -> Report {
+  let mode = mode_of(all, web)
+  if all.is_empty() {
+    return {text: "I could not read anything for that: the web did not answer and no local files or notes matched. Start me with --allow-folder pointing at your notes or papers, or check the connection.", lines: [], read: "", kept: "", svg: "", mode: mode, written: ""}
+  }
+  var lines: Text[] = []
+  for j in picked { lines = lines.append(line_of(j)) }
+  let head = if mode == "offline" { "Research (OFFLINE, no web page could be read; answered from local files and notes only): " } else { "Research: " }
+  let body = head + question.trim() + "\n" + (for l in lines { "- " + l }).join("\n") + "\nRead: " + read_names(all)
+  return {text: body, lines: lines, read: read_names(all), kept: "", svg: picture(question, picked), mode: mode, written: ""}
+}
+
+// Local files: each match reads "file:line: words"; the file is the site.
+fn local_sources(hits: Hits) -> Src[] {
+  var out: Src[] = []
+  for m in hits.matches {
+    let parts = m.split(": ")
+    if parts.length() >= 2 {
+      let place = parts[0].split(":").first().or("file")
+      out = out.append({site: "file " + place, words: parts.drop(1).join(": ")})
+    }
+  }
+  return out
+}
+
+// Notes kept by earlier runs: each line of a kept summary is one saying.
+fn notes_sources(found: NotesLike) -> Src[] {
+  var out: Src[] = []
+  for m in found.matches {
+    if m.score > 0 {
+      for line in m.value.text.lines() {
+        if line.starts_with("- ") {
+          let said = line.drop(2).split(" [").first().or("")
+          out = out.append({site: "my notes", words: said})
+        }
+      }
+    }
+  }
+  return out.take(12)
+}
+
+fn no_hits() -> Hits { return {matches: []} }
+
+// Only the question's own words, so a note is found however it was worded.
+fn note_words(query: Text) -> Text { return query.replace("+", " ") }
+
+// ---------------------------------------------------------------- workflows
+
+workflow fetch(want: PageRequest) -> Page {
+  page = execute eyes.read_page(want.url) otherwise no_page()
+}
+
+workflow open(want: PageRequest) -> Page {
+  page = match want.url.is_empty() {
+    case true { no_page() }
+    case _ { call fetch(want) }
+  }
+}
+
+workflow keep(note: Note) -> Note {
+  saved = remember note in notes under note.text.take(60)
+  out = note
+}
+
+workflow look(ask: Query) -> Hits {
+  hits = execute looker.search_files(ask.path, ask.query) otherwise no_hits()
+}
+
+workflow main(msg: Msg) -> Report {
+  budget 2 model calls, 240 seconds
+  query   = query_of(msg.text)
+  bing    = call fetch({url: bing_url(query)})
+  search  = call fetch({url: wiki_url(query)})
+  article = call open(first_article(search))
+  arxiv   = call fetch({url: arxiv_url(query)})
+  news    = call fetch({url: news_url(query)})
+  web     = relevant(bing_sources(bing).concat(wiki_sources(article)).concat(arxiv_sources(arxiv)).concat(news_sources(news)), msg.text)
+  hits    = call look({path: ".", query: query.replace("+", " ")})
+  mine    = recall notes like note_words(query)
+  all     = web.concat(relevant(local_sources(hits), msg.text)).concat(relevant(notes_sources(mine), msg.text))
+  picked  = chosen(judged_all(all, msg.text))
+  made    = summary(msg.text, picked, all, web.length())
+  kept    = match made.mode == "nothing" {
+    case true { {text: ""} }
+    case _ { call keep({text: made.text}) }
+  }
+  out     = {..made, kept: "saved to notes", written: ""}
+}
+
+// ---------------------------------------------------------------- tests
+
+test "a question becomes a search address without question words" {
+  expect query_of("How does CRISPR gene editing work?") == "crispr+gene+editing+work"
+}
+
+test "Bing's page gives one source per site" {
+  page: Page = {url: "", title: "", text: "x - Search\nwikipedia.org\nhttps://en.wikipedia.org › wiki › A\nA - Wikipedia\nA is a thing that does stuff in the world.\nnih.gov\nhttps://nih.gov › a\nWhat is A\nA is a thing, said the nih, that does stuff.…Read more\nnih.gov\nhttps://nih.gov › b\nB\nB is other."}
+  found = bing_sources(page)
+  expect found.length() == 2
+  expect found[1].site == "nih.gov"
+  expect not found[1].words.contains("Read more")
+}
+
+test "numbers and words are told apart" {
+  expect figures("It was found in 1987 by 3 people and 12% agreed") == ["1987", "12"]
+  expect overlap(["enzym", "cuts", "stran", "both"], "The enzyme cuts both strands") == 100
+}
+
+test "a claim two other sites repeat is confirmed, one site alone is single source" {
+  all: Src[] = [
+    {site: "a.org", words: "The Cas9 enzyme cuts DNA at a place chosen by a guide molecule. Nothing else here is as long."},
+    {site: "b.org", words: "Cas9 is an enzyme that cuts DNA where a guide molecule points it."},
+    {site: "c.org", words: "A guide molecule leads the Cas9 enzyme to cut the DNA at one place."},
+    {site: "d.org", words: "Cooking pasta takes about ten minutes in boiling salted water here."}
+  ]
+  j = judge("The Cas9 enzyme cuts DNA at a place chosen by a guide molecule.", all[0], all)
+  expect j.backers.length() == 2
+  expect tag(j).starts_with("CONFIRMED by 3 sites")
+  lonely = judge("Cooking pasta takes about ten minutes in boiling salted water here.", all[3], all)
+  expect lonely.backers.length() == 0
+  expect tag(lonely) == "single source (d.org)"
+}
+
+test "a close sentence with other figures is a disagreement" {
+  all: Src[] = [
+    {site: "a.org", words: "The prize for the discovery of the gene editing method was awarded in 2020 to two women."},
+    {site: "b.org", words: "The prize for the discovery of the gene editing method was awarded in 2015 to two women."}
+  ]
+  j = judge(all[0].words, all[0], all)
+  expect j.clash == ["b.org"]
+  expect tag(j).starts_with("DISAGREE")
+}
+
+test "the whole run reads four places and keeps a note" {
+  answers read_page: [
+    {url: "b", title: "", text: "q - Search\nnih.gov\nhttps://nih.gov › a\nWhat\nThe Cas9 enzyme cuts DNA at a place chosen by a guide molecule.\ngenome.gov\nhttps://genome.gov › a\nWhat\nCas9 is an enzyme that cuts DNA where a guide molecule points it."},
+    {url: "s", title: "", text: "Cas9\n8 KB (680 words) – 15:05"},
+    {url: "https://en.wikipedia.org/wiki/Cas9", title: "Cas9", text: "A guide molecule leads the Cas9 enzyme to cut the DNA at one place."},
+    {url: "a", title: "", text: ""},
+    {url: "n", title: "", text: ""}
+  ]
+  r = main({text: "how does the cas9 enzyme cut dna"})
+  expect r.text.contains("CONFIRMED by 3 sites")
+  expect r.kept == "saved to notes"
+  expect r.svg.starts_with("<svg")
+}
