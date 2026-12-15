@@ -188,7 +188,7 @@ class LearningRouter(base.Router):
             return None
         message = reply["choices"][0]["message"]
         text = message.get("content") or ""
-        if not kosika_gate.programs(text):
+        if not kosika_gate.programs(text) and not kosika_gate.cut_off(text):
             return None
         verdict = kosika_gate.gate(text, check, mend)
         if not verdict.ok:
@@ -220,6 +220,14 @@ class LearningRouter(base.Router):
             ordered = decided[1]
         else:
             ordered = self.ledger.order(getattr(self.local, "kind", "plain"), written)
+        if kosika_gate.enabled():
+            # Small model first: with Kosika's check on, a bigger model is
+            # asked only after the small one's program fails it, so the
+            # ledger's speed ranking never puts a cloud model ahead of the
+            # models on this computer, on any route: Kosika spec prompts are
+            # long, so they start on the strong route too.
+            local = [m for m in ordered if not self.config["models"][m].get("key")]
+            ordered = local + [m for m in ordered if m not in local]
         # The fastest model is not always the one to ask: the day's
         # allowances come after speed, so an easy step stays on this
         # computer and a model running low is kept for the strong steps.

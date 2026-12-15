@@ -38,6 +38,7 @@ from typing import Callable
 
 _BLOCK = re.compile(r"```kosika[^\n]*\n(.*?)```", re.S)
 _WHOLE = re.compile(r"(?m)^\s*(workflow|fn)\s+\w+")
+_OPEN = re.compile(r"```kosika[^\n]*\n")
 
 
 @dataclass(frozen=True)
@@ -56,6 +57,14 @@ def programs(text: str) -> list[str]:
     """The whole Kosika programs in a reply: fenced kosika blocks with a
     workflow or fn of their own."""
     return [block for block in _BLOCK.findall(text) if _WHOLE.search(block)]
+
+
+def cut_off(text: str) -> bool:
+    """A ```kosika fence opened and never closed: the model ran out of
+    tokens partway through its program. Such a reply has no whole program
+    to check, so it must not pass as if it had none."""
+    rest = _BLOCK.sub("", text)
+    return bool(_OPEN.search(rest))
 
 
 def engine_check(engine: Path) -> Callable[[str], str | None]:
@@ -101,6 +110,8 @@ def gate(
     mend: Callable[[str], tuple[str, tuple[str, ...]]] | None = None,
 ) -> Gate:
     """Check every whole program in a reply; mend what can be mended."""
+    if cut_off(text):
+        return Gate(False, text, "Kosika program is cut off: its ```kosika block never closes (out of tokens?)")
     out = text
     fixes: list[str] = []
     for program in programs(text):

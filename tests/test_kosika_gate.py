@@ -22,6 +22,7 @@ KOSIKA_HOME = Path(os.environ.get("KOSIKA_HOME") or ROOT.parent / "kosika")
 
 GOOD = "```kosika\nrecord A { n: Number }\nfn twice(a: A) -> A {\n  return {n: a.n * 2}\n}\nworkflow main(a: A) -> A {\n  answer = twice(a: a)\n}\n```"
 RETURN_AT_END = "```kosika\nrecord A { n: Number }\nfn twice(a: A) -> A {\n  return {n: a.n * 2}\n}\nworkflow main(a: A) -> A {\n  b = twice(a: a)\n  return b\n}\n```"
+CUT_OFF = "Here it is:\n```kosika\nrecord A { n: Number }\nworkflow main(a: A) -> A {\n  answer = tw"
 HOPELESS = "```kosika\nrecord A { n: Number }\nworkflow main(a: A) -> A {\n  answer = nowhere(a: a)\n}\n```"
 
 
@@ -93,7 +94,75 @@ class GateTests(unittest.TestCase):
         self.assertIn("nowhere", verdict.why)
 
 
+    def test_a_cut_off_program_is_a_problem(self) -> None:
+        self.assertTrue(kosika_gate.cut_off(CUT_OFF))
+        self.assertFalse(kosika_gate.cut_off(GOOD))
+        self.assertFalse(kosika_gate.cut_off("no code here"))
+        verdict = kosika_gate.gate(CUT_OFF, fake_check)
+        self.assertFalse(verdict.ok)
+        self.assertIn("cut off", verdict.why)
+        # A closed program followed by a cut-off one is still cut off.
+        self.assertFalse(kosika_gate.gate(GOOD + "\n" + CUT_OFF, fake_check).ok)
+
+
 class RouterTests(unittest.TestCase):
+    def test_a_cut_off_reply_asks_the_next_model(self) -> None:
+        r = Scripted({"local": CUT_OFF, "strong": GOOD})
+        code, reply = ask(r)
+        self.assertEqual((code, r.asked), (200, ["local", "strong"]))
+        self.assertIn("twice", reply["choices"][0]["message"]["content"])
+
+    def test_the_ledger_never_puts_a_cloud_model_before_the_local_one(self) -> None:
+        folder = Path(tempfile.mkdtemp())
+        ledger = learning_router.Ledger(folder / "ledger.json")
+        for _ in range(5):
+            ledger.note("plain", "strong", True, 100)
+            ledger.note("plain", "local", False, 90000)
+        r = learning_router.LearningRouter(json.loads(json.dumps(CONFIG)), folder / "log.jsonl", ledger)
+        r.local.body = {"messages": [{"role": "user", "content": "write main.kos"}]}
+        r.local.kind = "plain"
+        saved = learning_router.kosika_order
+        learning_router.kosika_order = lambda *a: None
+        try:
+            self.assertEqual(r.route("quick")[0], "local")
+            self.assertEqual(r.route("strong")[0], "local")
+            os.environ["KOSIKA_ROUTER_CHECK"] = "0"
+            self.assertEqual(r.route("quick")[0], "strong")
+        finally:
+            learning_router.kosika_order = saved
+            os.environ.pop("KOSIKA_ROUTER_CHECK", None)
+
+    def test_think_goes_only_to_local_models(self) -> None:
+        sent: list[dict] = []
+
+        class Answer:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *a):
+                return False
+
+        def fake_open(request, timeout=None):
+            sent.append(json.loads(request.data))
+            return Answer()
+
+        config = json.loads(json.dumps(CONFIG))
+        for model in config["models"].values():
+            model["url"] = "http://127.0.0.1:9/v1/chat/completions"
+        r = router.Router(config, Path(tempfile.mkdtemp()) / "log.jsonl")
+        saved_open, saved_load = router.urllib.request.urlopen, router.json.load
+        router.urllib.request.urlopen = fake_open
+        router.json.load = lambda answer: router.reply_of("ok")
+        os.environ.setdefault("K", "test-key")
+        try:
+            body = {"messages": [{"role": "user", "content": "hi"}], "think": False}
+            r.ask("local", body)
+            r.ask("strong", body)
+        finally:
+            router.urllib.request.urlopen, router.json.load = saved_open, saved_load
+        self.assertIn("think", sent[0])
+        self.assertNotIn("think", sent[1])
+
     def test_the_small_model_answers_when_its_program_checks(self) -> None:
         r = Scripted({"local": GOOD, "strong": GOOD})
         code, reply = ask(r)

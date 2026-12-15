@@ -318,6 +318,10 @@ class Router:
         # Settings a model needs from this router, such as a lower reasoning
         # effort, as the config gives them for that model.
         sent.update(model.get("extra", {}))
+        if model.get("key") and "think" not in model.get("extra", {}):
+            # `think` is Ollama's own switch; Groq refuses any request that
+            # carries it (400), so it goes only to models on this computer.
+            sent.pop("think", None)
         if "response_format" in sent and asks_plain_text(sent):
             # Older Kosika engines put a model `as text` in JSON mode too;
             # a server then wraps the text in an object of its own.
