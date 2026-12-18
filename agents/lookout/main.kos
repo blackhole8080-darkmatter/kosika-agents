@@ -5,7 +5,7 @@
 //   kosika run main.kos --input say.json --memory memory
 //       --allow-site github.com --notify https://ntfy.sh/your-private-topic
 //
-// where say.json holds {"text": "watch https://github.com/ollama/ollama/releases"}.
+// where say.json holds {"msg": {"text": "watch https://github.com/ollama/ollama/releases"}}.
 //
 // Say:
 //   watch https://SITE/PAGE              tell me when the page changes
