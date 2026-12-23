@@ -18,7 +18,8 @@
 // 2. Check. Each sentence is a claim. A claim is supported when a sentence
 //    on another site shares most of its content words (and, if the claim
 //    holds numbers, those numbers). A close sentence with other numbers is
-//    a disagreement. Wikipedia and its mirrors count as one site.
+//    a disagreement. Wikipedia and its mirrors count as one site. My own
+//    notes from an earlier run are never a site: they came from sites.
 // 3. Say. The claims most sites support come first, each with the sites
 //    that back it. A claim with one site is marked single source.
 // 4. Keep. The summary is saved to notes, and a picture of how many sites
@@ -249,19 +250,28 @@ fn verdict_of(claim_stems: Text[], claim_figs: Text[], src: Src) -> Text {
   return found
 }
 
+// Notes kept by earlier runs. They repeat what sites said, so they can offer a
+// claim but never back or dispute one.
+fn my_notes() -> Text { return "my notes" }
+
 fn judge(claim: Text, home: Src, all: Src[]) -> Judged {
   let cs = stems(claim)
   let cf = figures(claim)
   var backers: Text[] = []
   var clash: Text[] = []
   for other in all {
-    if other.site != home.site {
+    if other.site != home.site and other.site != my_notes() {
       let v = verdict_of(cs, cf, other)
       if v == "backs" and not backers.contains(other.site) { backers = backers.append(other.site) }
       else if v == "clash" and not clash.contains(other.site) { clash = clash.append(other.site) }
     }
   }
   let rank = 1000 - backers.length() * 100 + clash.length() * 10
+  if home.site == my_notes() {
+    // A noted claim a site makes again is that site's claim. One no site makes ranks behind what was read now.
+    if backers.is_empty() { return {claim: claim, site: home.site, backers: [], clash: clash, rank: rank + 50, topic: false} }
+    return {claim: claim, site: backers[0], backers: backers.drop(1), clash: clash, rank: rank + 100, topic: false}
+  }
   return {claim: claim, site: home.site, backers: backers, clash: clash, rank: rank, topic: false}
 }
 
@@ -336,10 +346,18 @@ fn chosen(all: Judged[]) -> Judged[] {
   return out
 }
 
+// How many sites make the claim: none when only my notes hold it.
+fn site_count(j: Judged) -> Number {
+  if j.site == my_notes() { return 0 }
+  return j.backers.length() + 1
+}
+
 fn tag(j: Judged) -> Text {
-  let n = j.backers.length() + 1
+  let n = site_count(j)
   let who = [j.site].concat(j.backers).join(", ")
   if j.topic { return "topic only, it restates the question (" + n + " sites)" }
+  if n == 0 and not j.clash.is_empty() { return "DISAGREE, only my notes say it, " + j.clash.join(", ") + " give other figures" }
+  if n == 0 { return "only my notes from before, no site read now says it" }
   if not j.clash.is_empty() { return "DISAGREE, " + n + " sites say it, " + j.clash.join(", ") + " give other figures (" + who + ")" }
   if n >= 3 { return "CONFIRMED by " + n + " sites (" + who + ")" }
   if n == 2 { return "two sites (" + who + ")" }
@@ -350,8 +368,12 @@ fn line_of(j: Judged) -> Text { return j.claim + " [" + tag(j) + "]" }
 
 fn read_names(all: Src[]) -> Text {
   var sites: Text[] = []
-  for s in all { sites = sites.append(s.site) }
-  return "" + sites.unique().length() + " sites: " + sites.unique().take(14).join(", ")
+  var noted = false
+  for s in all {
+    if s.site == my_notes() { noted = true } else { sites = sites.append(s.site) }
+  }
+  let read = "" + sites.unique().length() + " sites" + (if sites.is_empty() { "" } else { ": " + sites.unique().take(14).join(", ") })
+  return read + (if noted { ", and my notes" } else { "" })
 }
 
 // A picture, written as SVG text: one bar per claim, one unit per site.
@@ -359,11 +381,11 @@ fn picture(question: Text, picked: Judged[]) -> Text {
   var rows = ""
   var y = 90
   for j in picked {
-    let n = j.backers.length() + 1
+    let n = site_count(j)
     let colour = if not j.clash.is_empty() { "#ff5c5c" } else if n >= 3 { "#ffb000" } else { "#6b6b6b" }
     rows = rows + "<text x=\"30\" y=\"" + y + "\" fill=\"#ffffff\" font-size=\"15\">" + esc(j.claim.take(92)) + "</text>"
     rows = rows + "<rect x=\"30\" y=\"" + (y + 10) + "\" width=\"" + (n * 60) + "\" height=\"16\" fill=\"" + colour + "\"/>"
-    rows = rows + "<text x=\"" + (n * 60 + 40) + "\" y=\"" + (y + 23) + "\" fill=\"#cccccc\" font-size=\"13\">" + n + " sites</text>"
+    rows = rows + "<text x=\"" + (n * 60 + 40) + "\" y=\"" + (y + 23) + "\" fill=\"#cccccc\" font-size=\"13\">" + (if n == 0 { "my notes only" } else { "" + n + " sites" }) + "</text>"
     y += 62
   }
   let top = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"900\" height=\"" + (y + 50) + "\" font-family=\"Helvetica, Arial, sans-serif\"><rect width=\"900\" height=\"" + (y + 50) + "\" fill=\"#000000\"/>"
@@ -414,7 +436,7 @@ fn notes_sources(found: NotesLike) -> Src[] {
       for line in m.value.text.lines() {
         if line.starts_with("- ") {
           let said = line.drop(2).split(" [").first().or("")
-          out = out.append({site: "my notes", words: said})
+          out = out.append({site: my_notes(), words: said})
         }
       }
     }
@@ -502,6 +524,47 @@ test "a claim two other sites repeat is confirmed, one site alone is single sour
   lonely = judge("Cooking pasta takes about ten minutes in boiling salted water here.", all[3], all)
   expect lonely.backers.length() == 0
   expect tag(lonely) == "single source (d.org)"
+}
+
+fn telescope_site() -> Src { return {site: "nasa.gov", words: "The telescope launched on December 25, 2021 from French Guiana aboard an Ariane rocket."} }
+
+// What the next run gets back from the summary a run kept.
+fn noted_from(all: Src[]) -> Src[] {
+  let kept = summary("when did the telescope launch", chosen(judged_all(all, "when did the telescope launch")), all, all.length())
+  return notes_sources({by: "words", matches: [{key: "k", score: 1, value: {text: kept.text}}]})
+}
+
+test "asking again does not turn my own notes into a second site" {
+  first: Src[] = [telescope_site()]
+  again = first.concat(noted_from(first))
+  expect again.length() == 2
+  picked = chosen(judged_all(again, "when did the telescope launch"))
+  expect picked.length() == 1
+  expect tag(picked[0]) == "single source (nasa.gov)"
+  expect tag(judge(again[1].words, again[1], again)) == "single source (nasa.gov)"
+  expect read_names(again) == "1 sites: nasa.gov, and my notes"
+}
+
+test "two sites and my notes are two sites, not three" {
+  all: Src[] = [telescope_site(), {site: "esa.int", words: "The telescope launched aboard an Ariane rocket from French Guiana on December 25, 2021."}, {site: "my notes", words: telescope_site().words}]
+  expect tag(judge(all[0].words, all[0], all)) == "two sites (nasa.gov, esa.int)"
+  expect tag(judge(all[2].words, all[2], all)) == "two sites (nasa.gov, esa.int)"
+}
+
+test "a claim only my notes hold says so" {
+  alone: Src[] = [{site: "my notes", words: telescope_site().words}]
+  expect tag(judge(alone[0].words, alone[0], alone)) == "only my notes from before, no site read now says it"
+  expect read_names(alone) == "0 sites, and my notes"
+  expect picture("q", chosen(judged_all(alone, "when did the telescope launch"))).contains("my notes only")
+}
+
+test "my notes never dispute a site, but a site can dispute my notes" {
+  all: Src[] = [
+    {site: "a.org", words: "The prize for the discovery of the gene editing method was awarded in 2020 to two women."},
+    {site: "my notes", words: "The prize for the discovery of the gene editing method was awarded in 2015 to two women."}
+  ]
+  expect tag(judge(all[0].words, all[0], all)) == "single source (a.org)"
+  expect tag(judge(all[1].words, all[1], all)) == "DISAGREE, only my notes say it, a.org give other figures"
 }
 
 test "a close sentence with other figures is a disagreement" {
