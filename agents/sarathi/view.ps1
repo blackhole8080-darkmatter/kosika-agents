@@ -27,13 +27,35 @@ trap {
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
-# Older programs' buttons (WinForms, plain Windows) can be pressed only through
-# Windows' own helpers for them, which PowerShell does not load by itself.
+# Older programs (WinForms, plain Windows) say what is a button, and what is a
+# password field, only through Windows' own helpers, which PowerShell does not
+# load by itself. The screen must be asked for first, or loading them fails.
+# If they cannot be loaded, stop here: a password field would look harmless.
+[void][System.Windows.Automation.AutomationElement]::RootElement.Current.Name
 $helpers = [System.Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
 [System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($helpers.GetName())
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class Dpi { [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr v); }
+// A plain Windows text box of many lines can be read but not written through
+// UI Automation, so its own messages add the words at the end.
+public static class Box {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowLong(IntPtr box, int what);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr SendMessageTimeout(IntPtr box, uint message, IntPtr a, IntPtr b, uint how, uint ms, out IntPtr answer);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern IntPtr SendMessageTimeout(IntPtr box, uint message, IntPtr a, string b, uint how, uint ms, out IntPtr answer);
+    const int Style = -16, ReadOnly = 0x800, Password = 0x20;
+    const uint Length = 0x0E, Select = 0xB1, Replace = 0xC2, IfNotHung = 2;
+    public static bool Open(IntPtr box) { return (GetWindowLong(box, Style) & (ReadOnly | Password)) == 0; }
+    public static void Add(IntPtr box, string words) {
+        IntPtr n, no;
+        if (SendMessageTimeout(box, Length, IntPtr.Zero, IntPtr.Zero, IfNotHung, 3000, out n) == IntPtr.Zero
+            || SendMessageTimeout(box, Select, n, n, IfNotHung, 3000, out no) == IntPtr.Zero
+            || SendMessageTimeout(box, Replace, (IntPtr)1, words, IfNotHung, 3000, out no) == IntPtr.Zero)
+            throw new Exception("the text box did not answer");
+    }
+}
 "@
 [void][Dpi]::SetProcessDpiAwarenessContext([IntPtr](-4))
 
@@ -122,12 +144,18 @@ if ($thing.Current.IsPassword) { Say @{ why = "'$($ask.name)' is a password fiel
 
 $pattern = $null
 if ($ask.do -eq 'write') {
-    if (-not $thing.TryGetCurrentPattern($values, [ref]$pattern) -or $pattern.Current.IsReadOnly) {
+    $words = ([string]$ask.words).Replace("`r`n", "`n").Replace("`n", "`r`n")
+    $handle = [IntPtr]$thing.Current.NativeWindowHandle
+    if ($thing.TryGetCurrentPattern($values, [ref]$pattern) -and -not $pattern.Current.IsReadOnly) {
+        $all = [string]$pattern.Current.Value + $words
+        $script:began = $true
+        $pattern.SetValue($all)
+    } elseif ($null -eq $pattern -and $handle -ne [IntPtr]::Zero -and $thing.Current.ClassName -match '^(Edit$|WindowsForms\d+\.EDIT\.)' -and [Box]::Open($handle)) {
+        $script:began = $true
+        [Box]::Add($handle, $words)
+    } else {
         Say @{ why = "'$($ask.name)' cannot be written in" } 2
     }
-    $all = [string]$pattern.Current.Value + ([string]$ask.words).Replace("`r`n", "`n").Replace("`n", "`r`n")
-    $script:began = $true
-    $pattern.SetValue($all)
 } elseif ($thing.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
     $script:began = $true
     $pattern.Invoke()

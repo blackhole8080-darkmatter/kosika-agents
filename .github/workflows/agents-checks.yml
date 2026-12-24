@@ -87,14 +87,6 @@ jobs:
         with:
           python-version: "3.12"
       - run: python -m pip install --disable-pip-version-check pytest==8.3.5 -e kosika
-      - name: Which way reaches older buttons (temporary)
-        working-directory: kosika-agents
-        shell: pwsh
-        run: |
-          $w = Start-Process powershell -PassThru -ArgumentList '-NoProfile','-STA','-ExecutionPolicy','Bypass','-File','agents/sarathi/practice.ps1'
-          Start-Sleep 15
-          foreach ($way in 'plain','register','rootfirst','load','csharp') { powershell -NoProfile -ExecutionPolicy Bypass -File tests/tmp_probe/probe.ps1 $way }
-          Stop-Process $w.Id
       - name: Look, show, press and write in the practice window
         working-directory: kosika-agents
         env:

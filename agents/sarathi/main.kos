@@ -157,7 +157,7 @@ fn kept(text: Text) -> Text {
 
 fn risky_words() -> Text[] {
   return ["send", "submit", "post", "publish", "share", "reply", "buy", "pay", "order", "purchase", "checkout",
-          "transfer", "donate", "subscribe", "delete", "remove", "erase", "discard", "reset", "format", "uninstall",
+          "transfer", "donate", "subscribe", "delete", "remove", "erase", "discard", "close", "exit", "quit", "reset", "format", "uninstall",
           "install", "overwrite", "replace", "sign", "login", "log", "password", "allow", "accept", "agree", "confirm"]
 }
 
@@ -331,7 +331,7 @@ test "it never sends or touches a password, but it can show where they are" {
   expect not step_of("press Send in practice").ok
   expect not step_of("write \"abc\" in Password in practice").ok
   expect step_of("show Send in practice").ok
-  expect risk("Don't Send") == "send" and risk("Delete...") == "delete" and risk("Sender") == ""
+  expect risk("Close") == "close" and risk("Don't Send") == "send" and risk("Delete...") == "delete" and risk("Sender") == ""
 }
 
 test "the action names the exact window and thing that were seen" {
