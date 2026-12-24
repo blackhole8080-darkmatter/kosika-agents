@@ -1,0 +1,41 @@
+# Sarathi, the charioteer
+
+A Kosika agent that uses the computer beside you. It can show you where a
+thing is, press it, or write in it, and afterwards it says only what it can
+prove. No model, no picture of your screen, and your mouse is never moved.
+
+    kosika run main.kos --input ask.json --allow-shell --allow-folder . --approve
+
+`ask.json` is `{"a": {"text": "press Save in practice so that I see Saved"}}`.
+It understands three asks:
+
+    show Save in practice
+    press Save in practice so that I see Saved
+    write "buy milk" in Note in practice
+
+The programs it may work in are Notepad, Calculator and `practice`, a small
+window with nothing of yours in it: `powershell -STA -File practice.ps1`.
+
+## What keeps it honest
+
+Each rule is Kosika code in [main.kos](main.kos), not a request to a model.
+
+| | |
+|---|---|
+| One look, one action | You say yes to one press on one named thing in one window, not to a plan. |
+| Tied to what was seen | The window, the thing's name, kind and words are checked again just before acting. If anything changed, nothing is done. |
+| No guessing | Two things with the same name, or two windows of the program: it stops and says so. |
+| Yours alone | Sending, buying, deleting, installing, signing in and password fields. It can still show you where they are. |
+| Never twice | If it cannot tell whether a press happened, it says so and does not try again. |
+| Proof | It says "proved" only when what you asked to see is there now and was not before. |
+
+The risky names are a list of English words, so a risky button with an
+unusual name would get past it. That is why the list of programs is short and
+every action still needs your yes.
+
+[desk.py](desk.py) and [view.ps1](view.ps1) only look and act, through Windows'
+accessibility. [pretend.py](pretend.py) is a pretend desktop for the tests.
+The pointer is the hands' own ([../hands/pointer.py](../hands/pointer.py)).
+
+The ideas of showing before doing and of rules outside the model come from
+OpenAI's Skydive and NVIDIA's NOCA. No code of theirs is used.

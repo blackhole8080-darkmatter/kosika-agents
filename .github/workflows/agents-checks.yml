@@ -64,4 +64,15 @@ jobs:
 
       - name: Run the agent tests
         working-directory: kosika-agents
-        run: python -m pytest -q -n auto tests
+        env:
+          SARATHI_PICTURE: ${{ runner.temp }}/sarathi.png
+        run: python -m pytest -q -rA -n auto tests
+
+      # Sarathi's pointer on a real Windows window, to look at by eye.
+      - uses: actions/upload-artifact@v4
+        if: always() && runner.os == 'Windows'
+        with:
+          name: sarathi-on-windows
+          path: ${{ runner.temp }}/sarathi.png
+          if-no-files-found: ignore
+          retention-days: 14
