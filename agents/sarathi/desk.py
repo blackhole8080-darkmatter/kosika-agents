@@ -97,27 +97,36 @@ def escape_held() -> bool:
     return bool(ctypes.windll.user32.GetAsyncKeyState(0x1B) & 0x8000)
 
 
-def point(x: int, y: int, state: str, wait: float) -> bool:
-    """Send Sarathi's own pointer there (the hands' pointer.py). True only when
-    the pointer says it is on the screen. The mouse is never moved."""
+def point(x: int, y: int, state: str, wait: float) -> str:
+    """Send Sarathi's own pointer there (the hands' pointer.py). Returns why it
+    is not on the screen, or nothing when it says it is. The mouse is never moved."""
     folder = Path.home() / ".kosika" / "pointers"
     folder.mkdir(parents=True, exist_ok=True)
     target, ready = folder / f"{AGENT}.json", folder / f"{AGENT}.ready"
     fresh = ready.exists() and target.exists() and time.time() - target.stat().st_mtime < 80
     target.write_text(json.dumps({"x": x, "y": y, "state": state}), encoding="utf-8")
     if fresh:
-        return True
+        return ""
     ready.unlink(missing_ok=True)
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
-    subprocess.Popen([sys.executable, str(HANDS / "pointer.py"), "--name", AGENT, "--colour", COLOUR],
-                     creationflags=flags, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    env = dict(os.environ)
+    beside = HERE.parents[2] / "kosika"
+    if beside.exists():
+        env.setdefault("KOSIKA_HOME", str(beside))
+    trouble = folder / f"{AGENT}.log"
+    with trouble.open("w", encoding="utf-8") as log:
+        pointer = subprocess.Popen([sys.executable, str(HANDS / "pointer.py"), "--name", AGENT, "--colour", COLOUR],
+                                   creationflags=flags, env=env, stdin=subprocess.DEVNULL, stdout=log, stderr=log)
     until = time.time() + wait
     while time.time() < until:
         if ready.exists():
             time.sleep(0.8)  # it glides in
-            return True
+            return ""
+        if pointer.poll() is not None:
+            said = trouble.read_text(encoding="utf-8", errors="replace").strip().splitlines()
+            return "the pointer stopped: " + (said[-1][:300] if said else "it did not say why")
         time.sleep(0.25)
-    return False
+    return f"the pointer did not come up in {wait:.0f} seconds"
 
 
 def main(args: list[str]) -> int:
@@ -135,7 +144,7 @@ def main(args: list[str]) -> int:
     if pretend:
         from pretend import Desk
 
-        eyes, pointer = Desk(Path(pretend)).ask, lambda *_: True
+        eyes, pointer = Desk(Path(pretend)).ask, lambda *_: ""
     elif sys.platform == "win32":
         eyes, pointer = windows, point
     else:
@@ -154,11 +163,11 @@ def main(args: list[str]) -> int:
         return code
     if escape_held():
         return 3
-    shown = pointer(there["x"], there["y"], {"show": "idle", "press": "press", "write": "typing"}[do], 30 if do == "show" else 6)
+    missing = pointer(there["x"], there["y"], {"show": "idle", "press": "press", "write": "typing"}[do], 30 if do == "show" else 6)
     if do == "show":
-        if not shown:
-            print("the pointer did not come up")
-        return 0 if shown else 2
+        if missing:
+            print(missing)
+        return 2 if missing else 0
     if escape_held():
         return 3
     code, said = eyes(ask)
