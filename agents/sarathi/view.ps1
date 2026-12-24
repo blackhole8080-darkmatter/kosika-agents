@@ -27,6 +27,10 @@ trap {
 
 Add-Type -AssemblyName UIAutomationClient
 Add-Type -AssemblyName UIAutomationTypes
+# Older programs' buttons (WinForms, plain Windows) can be pressed only through
+# Windows' own helpers for them, which PowerShell does not load by itself.
+$helpers = [System.Reflection.Assembly]::Load('UIAutomationClientsideProviders, Version=4.0.0.0, Culture=neutral, PublicKeyToken=31bf3856ad364e35')
+[System.Windows.Automation.ClientSettings]::RegisterClientSideProviderAssembly($helpers.GetName())
 Add-Type @"
 using System; using System.Runtime.InteropServices;
 public static class Dpi { [DllImport("user32.dll")] public static extern IntPtr SetProcessDpiAwarenessContext(IntPtr v); }
@@ -137,7 +141,8 @@ if ($ask.do -eq 'write') {
     $script:began = $true
     $pattern.Expand()
 } else {
-    Say @{ why = "'$($ask.name)' cannot be pressed" } 2
+    $offers = ($thing.GetSupportedPatterns() | ForEach-Object { $_.ProgrammaticName -replace 'PatternIdentifiers\.Pattern$', '' }) -join ', '
+    Say @{ why = "'$($ask.name)' cannot be pressed. Windows offers for it: $(if ($offers) { $offers } else { 'nothing' })" } 2
 }
 
 # Give the program a moment, then look until two looks agree (3 s at most).

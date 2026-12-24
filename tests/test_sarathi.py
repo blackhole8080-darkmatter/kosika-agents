@@ -124,7 +124,8 @@ class PretendDesktop(Sarathi):
         self.check("press Save in practice so that I see Printed", "unproved", 1)
 
 
-@unittest.skipUnless(sys.platform == "win32", "a real window needs Windows")
+@unittest.skipUnless(sys.platform == "win32" and os.environ.get("SARATHI_REAL"),
+                     "a real window needs Windows and SARATHI_REAL=1, with nobody using the screen")
 class RealWindow(Sarathi):
     def setUp(self) -> None:
         super().setUp()
