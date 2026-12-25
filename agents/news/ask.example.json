@@ -1,0 +1,21 @@
+{"ask": {
+  "days": 2,
+  "interests": [
+    {"topic": "AI", "words": ["AI", "artificial intelligence", "language model", "machine learning", "neural network", "chatbot", "open model", "AI agent"]},
+    {"topic": "programming", "words": ["programming language", "compiler", "open source", "open-source", "Python", "Golang", "software developer", "WebAssembly", "programmer", "software"]},
+    {"topic": "science", "words": ["physicist", "quantum", "telescope", "astronomer", "biologist", "researcher", "scientist", "spacecraft", "comet", "planet", "asteroid"]},
+    {"topic": "anime and games", "words": ["anime", "manga", "animation", "animated film", "video game", "game engine", "Blender"]},
+    {"topic": "local", "words": []}
+  ],
+  "sources": [
+    {"name": "BBC World", "url": "https://feeds.bbci.co.uk/news/world/rss.xml", "topic": "world", "kind": "news", "letters": 0},
+    {"name": "BBC Technology", "url": "https://feeds.bbci.co.uk/news/technology/rss.xml", "topic": "technology", "kind": "news", "letters": 0},
+    {"name": "BBC Science", "url": "https://feeds.bbci.co.uk/news/science_and_environment/rss.xml", "topic": "science", "kind": "news", "letters": 0},
+    {"name": "The Hindu, world", "url": "https://www.thehindu.com/news/international/feeder/default.rss", "topic": "world", "kind": "news", "letters": 0},
+    {"name": "The Hindu, technology", "url": "https://www.thehindu.com/sci-tech/technology/feeder/default.rss", "topic": "technology", "kind": "news", "letters": 0},
+    {"name": "Hugging Face", "url": "https://huggingface.co/blog/feed.xml", "topic": "AI", "kind": "official", "letters": 0},
+    {"name": "OpenAI", "url": "https://openai.com/news/rss.xml", "topic": "AI", "kind": "official", "letters": 0},
+    {"name": "Go blog", "url": "https://go.dev/blog/feed.atom", "topic": "programming", "kind": "official", "letters": 0},
+    {"name": "Bluesky team", "url": "https://bsky.app/profile/bsky.app/rss", "topic": "social", "kind": "social", "letters": 0}
+  ]
+}}

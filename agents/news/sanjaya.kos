@@ -1,0 +1,31 @@
+// Sanjaya: reads the public news you chose and hands it on, item by item.
+// (In the Mahabharata, Sanjaya tells a king what happens far away.)
+//
+//   kosika test sanjaya.kos
+//   kosika run sanjaya.kos --input want.json --json
+//       --allow-site feeds.bbci.co.uk --allow-site go.dev
+//
+// where want.json holds {"want": {"days": 2, "sources": [
+//   {"name": "Go blog", "url": "https://go.dev/blog/feed.atom",
+//    "topic": "programming", "kind": "official", "letters": 0}]}}.
+//
+// What it may touch. It only reads public feeds, only on the sites the
+// person starting it allowed, without signing in anywhere. It asks no model,
+// keeps no memory and sends nothing. Viveka (main.kos) sorts what it brings;
+// any other agent may use it too. reader.kos says how it works.
+
+import "reader.kos"
+
+workflow main(want: Want) -> Got {
+  got = call read_all(want)
+}
+
+test "it hands on what the feeds say" {
+  answers clock_now: [{date: "2026-12-24", time: "09:00", weekday: "Thursday", year: 2026, month: 12, day: 24, hour: 9, minute: 0, epoch: 1798102800}]
+  answers read_feed: [{url: "https://go.dev/blog/feed.atom", title: "", text: "---\nTitle: A new release\nLink: https://go.dev/blog/new\nUpdated: 2026-12-24T00:00:00+00:00\nSummary: What changed."}]
+  got = main({days: 1, sources: [{name: "Go blog", url: "https://go.dev/blog/feed.atom", topic: "programming", kind: "official", letters: 0}]})
+  expect got.items.length() == 1
+  expect got.items[0].source == "Go blog"
+  expect got.items[0].date == "2026-12-24"
+  expect got.unread.is_empty()
+}
