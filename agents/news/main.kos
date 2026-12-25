@@ -1,0 +1,169 @@
+// Viveka: sorts the public news Sanjaya reads and tells you what matters.
+// (Viveka is the Sanskrit word for telling one thing from another.)
+//
+//   kosika test main.kos
+//   kosika run main.kos --input ask.json --memory memory
+//       --allow-site feeds.bbci.co.uk --allow-site go.dev
+//
+// ask.example.json beside this file shows what to write: the sources, the
+// things you follow, and how many days back to look.
+//
+// What it gives. `text` is the whole summary, with a link for every story.
+// `short` is at most 800 letters, for Kosi's one summary of all agents.
+// `state` is "found", "done" (it looked and there was nothing new) or
+// "stuck" (no source could be read).
+//
+// What it may touch. It reads public feeds through Sanjaya, only on the
+// sites you allowed. It keeps the links it told you for 30 days, so that
+// nothing is told twice. It asks no model, sends nothing, and signs in
+// nowhere: your own accounts are never read. sort.kos holds the rules.
+
+import "reader.kos"
+import "sort.kos"
+
+record Ask { sources: Source[] interests: Interest[] days: Number }
+record News { text: Text short: Text state: Text found: Number }
+
+record Link { link: Text told: Text }
+record Told { links: Link[] }
+memory told of Told
+
+fn old_links(known: ToldRecalled) -> Link[] {
+  return if known.found { known.value.value().links } else { [] }
+}
+
+fn key_of(story: Story) -> Text {
+  return if story.link.is_empty() { story.title } else { story.link }
+}
+
+// The stories not told before. A story is old when any of its links was told.
+fn fresh(sorted: Sorted, known: ToldRecalled) -> Sorted {
+  let before: Text[] = for one in old_links(known) { one.link }
+  var kept: Story[] = []
+  for story in sorted.stories {
+    var old = before.contains(key_of(story))
+    for link in story.links { if before.contains(link) { old = true } }
+    if not old { kept = kept.append(story) }
+  }
+  return {stories: kept}
+}
+
+fn at_place(sorted: Sorted, place: Text) -> Story[] {
+  let kept: Story[] = for story in sorted.stories where story.place == place { story }
+  return kept
+}
+
+fn most_first() -> Number { return 7 }
+fn most_worth() -> Number { return 12 }
+
+fn shown(sorted: Sorted) -> Story[] {
+  return at_place(sorted, "first").take(most_first()).concat(at_place(sorted, "worth").take(most_worth())).concat(at_place(sorted, "held"))
+}
+
+fn remembered(sorted: Sorted, known: ToldRecalled, today: Moment) -> Told {
+  var kept: Link[] = for one in old_links(known) where one.told.days_until(today.date) <= 30 { one }
+  for story in shown(sorted) {
+    let links = if story.links.is_empty() { [key_of(story)] } else { story.links }
+    for link in links { if not link.is_empty() { kept = kept.append({link: link, told: today.date}) } }
+  }
+  return {links: kept.take(3000)}
+}
+
+fn line_of(n: Number, story: Story) -> Text {
+  let day = if story.date.is_empty() { "no date given" } else { story.date }
+  let about = if story.about.is_empty() { "" } else { story.about + "; " }
+  let head = n.to_text() + ". " + story.title + "\n   " + about + story.why + "; " + story.sources.join(", ") + "; " + day
+  return if story.link.is_empty() { head } else { head + "\n   " + story.link }
+}
+
+fn listed(title: Text, stories: Story[], most: Number) -> Text[] {
+  if stories.is_empty() { return [] }
+  var lines = [title]
+  let top = stories.take(most)
+  for i in 0 until top.length() { lines = lines.append(line_of(i + 1, top[i])) }
+  if stories.length() > most { lines = lines.append("   and " + (stories.length() - most).to_text() + " more, which can come next time") }
+  return lines.append("")
+}
+
+fn counted(n: Number, one: Text, many: Text) -> Text {
+  return n.to_text() + " " + (if n == 1 { one } else { many })
+}
+
+fn told_as(ask: Ask, got: Got, sorted: Sorted) -> News {
+  let first = at_place(sorted, "first")
+  let worth = at_place(sorted, "worth")
+  let held = at_place(sorted, "held")
+  let found = first.length() + worth.length()
+  let none_read = got.unread.length() >= ask.sources.length()
+  let state = if none_read { "stuck" } else if found > 0 { "found" } else { "done" }
+  var lines = listed("READ FIRST", first, most_first()).concat(listed("WORTH KNOWING", worth, most_worth()))
+  if none_read { lines = lines.append("No source could be read, so I cannot say what is new.") }
+  else if found == 0 { lines = lines.append("Nothing new about what you follow.") }
+  for one in held { lines = lines.append("Held back, " + one.why + ": " + one.sources.join(", ") + " " + one.link) }
+  let skipped = at_place(sorted, "skip").length()
+  if skipped > 0 { lines = lines.append("Skipped: " + skipped.to_text() + ".") }
+  if not got.unread.is_empty() { lines = lines.append("Not read: " + got.unread.join("; ") + ".") }
+  var short = if none_read { "No news source could be read." } else if found == 0 { "Nothing new about what you follow." } else { counted(first.length(), "story", "stories") + " to read first, " + worth.length().to_text() + " worth knowing." }
+  for story in first.take(3) { short = short + "\n- " + story.title.truncate(160) + " (" + story.sources[0].truncate(40) + ")" }
+  if not none_read and not got.unread.is_empty() { short = short + "\n" + counted(got.unread.length(), "source", "sources") + " could not be read." }
+  return {text: lines.join("\n").trim(), short: short.take(800), state: state, found: found}
+}
+
+workflow main(ask: Ask) -> News {
+  known  = recall told under "all"
+  got    = call read_all({sources: ask.sources, days: ask.days})
+  all    = vk_sorted(got.items, ask.interests)
+  sorted = fresh(all, known)
+  today  = now
+  saved  = remember remembered(sorted, known, today) in told under "all"
+  news   = told_as(ask, got, sorted)
+}
+
+// Sorting alone, for the exam in benchmarks/news.
+workflow sort_only(given: Given) -> Sorted {
+  sorted = vk_sorted(given.items, given.interests)
+}
+
+// ---------------------------------------------------------------- tests
+
+fn an_ask() -> Ask {
+  return {days: 2, interests: [{topic: "programming", words: ["compiler"]}], sources: [
+    {name: "A", url: "https://a.example/feed", topic: "tech", kind: "news", letters: 0},
+    {name: "B", url: "https://b.example/feed", topic: "tech", kind: "news", letters: 0}]}
+}
+
+test "a day of news, and the next day nothing is told twice" {
+  answers clock_now: [
+    {date: "2026-12-24", time: "09:00", weekday: "Thursday", year: 2026, month: 12, day: 24, hour: 9, minute: 0, epoch: 1798102800},
+    {date: "2026-12-24", time: "09:00", weekday: "Thursday", year: 2026, month: 12, day: 24, hour: 9, minute: 0, epoch: 1798102800},
+    {date: "2026-12-25", time: "09:00", weekday: "Friday", year: 2026, month: 12, day: 25, hour: 9, minute: 0, epoch: 1798189200},
+    {date: "2026-12-25", time: "09:00", weekday: "Friday", year: 2026, month: 12, day: 25, hour: 9, minute: 0, epoch: 1798189200}
+  ]
+  answers read_feed: [
+    {url: "https://a.example/feed", title: "", text: "---\nTitle: Tiny compiler runs on a watch\nLink: https://a.example/1\nPublished: 2026-12-24"},
+    {url: "https://b.example/feed", title: "", text: "---\nTitle: Tiny compiler runs on watch\nLink: https://b.example/1\nPublished: 2026-12-24\n---\nTitle: Club wins cup\nLink: https://b.example/2\nPublished: 2026-12-24"},
+    {url: "https://a.example/feed", title: "", text: "---\nTitle: Tiny compiler runs on a watch\nLink: https://a.example/1\nPublished: 2026-12-24"},
+    {url: "", title: "", text: ""}
+  ]
+  a = main(an_ask())
+  expect a.state == "found"
+  expect a.found == 1
+  expect a.text.contains("1. Tiny compiler runs on a watch\n   programming; 2 sources carry it; A, B; 2026-12-24\n   https://a.example/1")
+  expect a.text.ends_with("Skipped: 1.")
+  expect a.short == "1 story to read first, 0 worth knowing.\n- Tiny compiler runs on a watch (A)"
+  b = main(an_ask())
+  expect b.state == "done"
+  expect b.text.starts_with("Nothing new about what you follow.")
+  expect b.text.contains("Not read: B: ")
+}
+
+test "when nothing can be read it says so, not that there is no news" {
+  answers clock_now: [
+    {date: "2026-12-24", time: "09:00", weekday: "Thursday", year: 2026, month: 12, day: 24, hour: 9, minute: 0, epoch: 1798102800},
+    {date: "2026-12-24", time: "09:00", weekday: "Thursday", year: 2026, month: 12, day: 24, hour: 9, minute: 0, epoch: 1798102800}
+  ]
+  answers read_feed: [{url: "", title: "", text: ""}, {url: "", title: "", text: ""}]
+  a = main(an_ask())
+  expect a.state == "stuck"
+  expect a.short == "No news source could be read."
+}

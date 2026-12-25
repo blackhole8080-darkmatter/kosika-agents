@@ -1,0 +1,248 @@
+// The shared reader of public feeds: what Sanjaya reads with, and any other
+// agent that wants news without building its own reader.
+//
+//   import "reader.kos"      (or run sanjaya.kos with --json from outside)
+//   got = call read_all(want)
+//
+// It reads the RSS and Atom feeds that newspapers, projects and open social
+// networks publish for programs to read. One GET a feed through the system
+// "web" tool, so the person starting it decides the sites with --allow-site:
+// no sign-in, no cookies, nothing posted. No model is asked.
+//
+// A feed is written by strangers. Everything here treats it as text to cut
+// and copy: nothing in a feed can choose what is read next or do anything.
+//
+// A feed that fails is always named in `unread`. It is never left out
+// quietly, because silence would look like "no news".
+
+export [Source, Want, Item, Got, PageRequest, Page, sj_items, sj_date, sj_plain, sj_known_kind, read_all]
+
+// kind: "official" (the people the news is about), "news" (a newsroom) or
+// "social" (one person's post). letters: how much of each entry's text to
+// keep, 0 for the usual 240, at most 1500.
+record Source { name: Text url: Text topic: Text kind: Text letters: Number }
+// days: how many days back counts as new, today included.
+record Want { sources: Source[] days: Number }
+// date is YYYY-MM-DD, or "" when the feed gives none that can be read.
+record Item { source: Text topic: Text kind: Text title: Text text: Text link: Text date: Text }
+record Got { items: Item[] unread: Text[] }
+
+record PageRequest { url: Text }
+record Page { url: Text title: Text text: Text }
+
+tool read_feed {
+  source system "web"
+  operation: "fetch"
+  access: observe
+  input: PageRequest
+  output: Page
+}
+
+agent sanjaya {
+  can: [read_feed]
+}
+
+fn most_sources() -> Number { return 20 }
+fn most_each() -> Number { return 30 }
+// The web tool gives at most this many characters of a page.
+fn page_end() -> Number { return 20000 }
+
+fn unreadable() -> Page {
+  return {url: "", title: "", text: ""}
+}
+
+fn sj_known_kind(kind: Text) -> Text {
+  let bare = kind.trim().lower()
+  return if ["official", "news", "social"].contains(bare) { bare } else { "news" }
+}
+
+// ---------------------------------------------------------------- one entry
+
+fn is_day(text: Text) -> Bool {
+  let parts = text.split("-")
+  if text.length() != 10 or parts.length() != 3 { return false }
+  if parts[0].length() != 4 or parts[1].length() != 2 { return false }
+  for part in parts {
+    for c in part.chars() { if not "0123456789".contains(c) { return false } }
+  }
+  let y = parts[0].to_number().or(0)
+  let m = parts[1].to_number().or(0)
+  let d = parts[2].to_number().or(0)
+  if y < 1 or m < 1 or m > 12 or d < 1 { return false }
+  let leap = (y % 4 == 0 and y % 100 != 0) or y % 400 == 0
+  let longest = if m == 2 { if leap { 29 } else { 28 } } else if [4, 6, 9, 11].contains(m) { 30 } else { 31 }
+  return d <= longest
+}
+
+// "Tue, 20 Oct 2026 10:00:00 GMT" and "2026-10-20T10:00:00Z" as 2026-10-20.
+fn sj_date(text: Text) -> Text {
+  let bare = text.trim()
+  if is_day(bare.take(10)) { return bare.take(10) }
+  let months = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"]
+  let words = bare.replace(",", " ").words()
+  for i in 0 until words.length() {
+    let at = months.index_of(words[i].lower().take(3)).or(-1)
+    if at >= 0 and i > 0 and i + 1 < words.length() {
+      let day = words[i - 1]
+      let made = words[i + 1] + "-" + (if at < 9 { "0" } else { "" }) + (at + 1).to_text() + "-" + (if day.length() == 1 { "0" } else { "" }) + day
+      if is_day(made) { return made }
+    }
+  }
+  return ""
+}
+
+// An entry's words without the markup some feeds carry inside them.
+fn sj_plain(text: Text, most: Number) -> Text {
+  let open = text.replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ").replace("&quot;", "\"").replace("&#39;", "'").replace("&amp;", "&")
+  let pieces = open.split("<")
+  var kept: Text[] = []
+  for i in 0 until pieces.length() {
+    let piece = pieces[i]
+    let first = piece.take(1).lower()
+    let markup = i > 0 and not first.is_empty() and "abcdefghijklmnopqrstuvwxyz/!".contains(first)
+    if not markup { kept = kept.append(if i > 0 { "<" + piece } else { piece }) }
+    else {
+      let end = piece.index_of(">").or(-1)
+      if end >= 0 { kept = kept.append(" " + piece.drop(end + 1)) }
+    }
+  }
+  let said = kept.join("").words().join(" ")
+  return if said.length() > most { said.take(most - 3).trim() + "..." } else { said }
+}
+
+// Only an ordinary web address may be shown as a link.
+fn safe_link(text: Text) -> Text {
+  let bare = text.trim()
+  let low = bare.lower()
+  let web = low.starts_with("https://") or low.starts_with("http://")
+  return if web and bare.words().length() == 1 { bare } else { "" }
+}
+
+fn letters_of(source: Source) -> Number {
+  return if source.letters < 20 { 240 } else { source.letters.min(1500) }
+}
+
+fn entry(lines: Text[], source: Source) -> Item {
+  var title = ""
+  var text = ""
+  var link = ""
+  var published = ""
+  var updated = ""
+  for line in lines {
+    if line.starts_with("Title: ") and title.is_empty() { title = line.drop(7) }
+    else if line.starts_with("Summary: ") and text.is_empty() { text = line.drop(9) }
+    else if line.starts_with("Link: ") and link.is_empty() { link = safe_link(line.drop(6)) }
+    else if line.starts_with("Published: ") and published.is_empty() { published = sj_date(line.drop(11)) }
+    else if line.starts_with("Updated: ") and updated.is_empty() { updated = sj_date(line.drop(9)) }
+  }
+  let words = sj_plain(text, letters_of(source))
+  // A post on a social network has no title; its first words stand in.
+  let named = sj_plain(title, 200)
+  return {source: source.name, topic: source.topic, kind: sj_known_kind(source.kind), title: if named.is_empty() { words.truncate(120) } else { named }, text: words, link: link, date: if published.is_empty() { updated } else { published }}
+}
+
+// ---------------------------------------------------------------- one feed
+
+// The entries of a feed, as the web tool gives it: "---" before each, then
+// one labelled line for each thing it has. An entry said twice is kept once.
+fn sj_items(page: Page, source: Source) -> Item[] {
+  var kept: Item[] = []
+  var seen: Text[] = []
+  var blocks: Text[][] = []
+  var now_in: Text[] = []
+  var inside = false
+  for line in page.text.lines() {
+    if line.trim() == "---" {
+      if inside { blocks = blocks.append(now_in) }
+      inside = true
+      now_in = []
+    } else if inside { now_in = now_in.append(line) }
+  }
+  // The last entry of a page cut at its end may be half an entry.
+  if inside and page.text.length() < page_end() { blocks = blocks.append(now_in) }
+  for block in blocks {
+    if kept.length() < most_each() {
+      let one = entry(block, source)
+      let key = if one.link.is_empty() { one.title } else { one.link }
+      if not one.title.is_empty() and not seen.contains(key) {
+        kept = kept.append(one)
+        seen = seen.append(key)
+      }
+    }
+  }
+  return kept
+}
+
+// ---------------------------------------------------------------- all of them
+
+fn gathered(want: Want, pages: Page[], today: Moment) -> Got {
+  var items: Item[] = []
+  var unread: Text[] = []
+  let back = want.days.max(1).floor() - 1
+  for i in 0 until want.sources.length() {
+    let source = want.sources[i]
+    if i >= pages.length() { unread = unread.append(source.name + ": more than " + most_sources().to_text() + " sources were asked for") }
+    else if pages[i].url.is_empty() { unread = unread.append(source.name + ": the feed could not be read, or its site is not allowed") }
+    else {
+      let found = sj_items(pages[i], source)
+      if found.is_empty() { unread = unread.append(source.name + ": the page holds no feed entries") }
+      for one in found {
+        if one.date.is_empty() or one.date.days_until(today.date) <= back { items = items.append(one) }
+      }
+    }
+  }
+  return {items: items, unread: unread}
+}
+
+workflow read_all(want: Want) -> Got {
+  today = now
+  pages = for source in want.sources limit 20 { execute sanjaya.read_feed(source.url) otherwise unreadable() }
+  got   = gathered(want, pages, today)
+}
+
+// ---------------------------------------------------------------- tests
+
+fn a_source() -> Source {
+  return {name: "Example News", url: "https://news.example/feed", topic: "world", kind: "news", letters: 0}
+}
+
+test "dates are read in both ways feeds write them" {
+  expect sj_date("Tue, 20 Oct 2026 10:00:00 GMT") == "2026-10-20"
+  expect sj_date("5 January 2027 08:00") == "2027-01-05"
+  expect sj_date("2026-10-20T10:00:00Z") == "2026-10-20"
+  expect sj_date("yesterday") == ""
+  expect sj_date("2026-02-30") == ""
+  expect sj_date("31 Jun 2026") == ""
+}
+
+test "markup goes, and a plain less-than sign stays" {
+  expect sj_plain("<p>Rain &amp; wind</p> <a href=\"x\">more</a>", 240) == "Rain & wind more"
+  expect sj_plain("5 < 7 holds", 240) == "5 < 7 holds"
+  expect sj_plain("one two three four", 12) == "one two t..."
+}
+
+test "a feed becomes items, each once, with only web links" {
+  page: Page = {url: "https://news.example/feed", title: "", text: "---\nTitle: Bridge opens\nLink: https://news.example/1\nPublished: Tue, 20 Oct 2026 10:00:00 GMT\nSummary: <b>It</b> opened.\n---\nTitle: Bridge opens\nLink: https://news.example/1\n---\nTitle: Odd\nLink: javascript:alert(1)\n---\nSummary: A post with no title"}
+  items = sj_items(page, a_source())
+  expect items.length() == 3
+  expect items[0].text == "It opened."
+  expect items[0].date == "2026-10-20"
+  expect items[1].link == ""
+  expect items[2].title == "A post with no title"
+}
+
+test "old news is left out and a feed that fails is named" {
+  answers clock_now: [{date: "2026-12-24", time: "09:00", weekday: "Thursday", year: 2026, month: 12, day: 24, hour: 9, minute: 0, epoch: 1798102800}]
+  answers read_feed: [
+    {url: "https://news.example/feed", title: "", text: "---\nTitle: New\nLink: https://news.example/n\nPublished: 2026-12-23\n---\nTitle: Old\nLink: https://news.example/o\nPublished: 2026-12-01"},
+    {url: "", title: "", text: ""},
+    {url: "https://c.example/", title: "Home", text: "Welcome"}
+  ]
+  b: Source = {name: "B", url: "https://b.example/feed", topic: "world", kind: "news", letters: 0}
+  c: Source = {name: "C", url: "https://c.example/", topic: "world", kind: "news", letters: 0}
+  got = read_all({sources: [a_source(), b, c], days: 2})
+  expect got.items.length() == 1
+  expect got.items[0].title == "New"
+  expect got.unread.length() == 2
+  expect got.unread[0].starts_with("B: ")
+}
