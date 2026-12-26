@@ -65,3 +65,38 @@ jobs:
       - name: Run the agent tests
         working-directory: kosika-agents
         run: python -m pytest -q -n auto tests
+
+  # Sarathi on a real window, alone on its machine, so nothing else takes
+  # the screen. The picture shows its pointer, to look at by eye.
+  sarathi:
+    name: Sarathi on real Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@v4
+        with:
+          path: kosika-agents
+      - uses: actions/checkout@v4
+        with:
+          repository: blackhole8080-darkmatter/kosika
+          ref: ${{ github.event.inputs.kosika_ref || 'studio' }}
+          path: kosika
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check pytest==8.3.5 pillow -e kosika
+      - name: Look, show, press and write in the practice window
+        working-directory: kosika-agents
+        env:
+          SARATHI_REAL: "1"
+          SARATHI_PICTURE: ${{ runner.temp }}\sarathi.png
+        run: python -m pytest -q -s tests/test_sarathi.py
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: sarathi-on-windows
+          path: ${{ runner.temp }}\sarathi.png
+          if-no-files-found: ignore
+          retention-days: 14

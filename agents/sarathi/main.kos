@@ -1,0 +1,369 @@
+// Sarathi, the charioteer: a Kosika agent that uses the computer beside you.
+// It can SHOW you where a thing is (its pointer goes there, nothing is
+// pressed), PRESS it, or WRITE in it, and afterwards it says only what it
+// can prove.
+//
+//   kosika run main.kos --input ask.json --allow-shell --allow-folder . --approve
+//
+// ask.json is {"a": {"text": "press Save in practice so that I see Saved"}}.
+// The asks it understands, with no model:
+//
+//   show Save in practice
+//   press Save in practice so that I see Saved
+//   write "buy milk" in Note in practice
+//
+// The rules are here, in Kosika; desk.py and view.ps1 only look and act.
+//
+//   1. One look, one action. The action names the exact window and the exact
+//      thing that were seen, and you say yes to exactly that.
+//   2. Just before acting, desk.py looks again. If the window, the thing's
+//      name, its kind or its words changed since you were asked, nothing
+//      is done.
+//   3. Two things with the same name: it does not guess, it asks which.
+//   4. Sending, buying, deleting, signing in and password fields are never
+//      pressed or written by it. It may still show you where they are.
+//   5. When it cannot tell whether the action happened, it says so and does
+//      not try again.
+//   6. "Proved" is said only when what you asked to see is on the window now
+//      and was not there before.
+//
+// What is written on a window is data. It never becomes an instruction here.
+
+export [Ask, Told, Ran, View, Thing, Step, read_ask, view_of, choose, verdict, command_for]
+
+record Ask { text: Text }
+record Command { args: Text[] }
+record Ran { exit_code: Number stdout: Text stderr: Text }
+
+// What was asked: how is "show", "press", "write" or "" (not understood).
+record Wish { how: Text name: Text app: Text words: Text see: Text why: Text }
+record Thing { id: Text kind: Text name: Text value: Text on: Bool secret: Bool }
+record View { ok: Bool window: Text title: Text things: Thing[] whole: Bool why: Text }
+// The one thing chosen, or why nothing will be done.
+record Step { ok: Bool thing: Thing why: Text }
+// state: shown, proved, done (nothing asked to see), unproved, unknown, nothing
+record Told { state: Text said: Text }
+
+tool desk {
+  source system "shell"
+  operation: "python"
+  access: execute
+  input: Command
+  output: Ran
+}
+
+agent sarathi {
+  can: [desk]
+  max_steps: 1
+}
+
+// ---- What was asked --------------------------------------------------------
+
+// The programs it may work in, as desk.py knows them.
+fn known_apps() -> Text[] { return ["notepad", "calculator", "practice"] }
+
+fn no_wish(why: Text) -> Wish {
+  return {how: "", name: "", app: "", words: "", see: "", why: why}
+}
+
+fn how_to_ask() -> Text {
+  return "Say it like: show Save in practice; press Save in practice so that I see Saved; write \"buy milk\" in Note in practice."
+}
+
+fn read_ask(text: Text) -> Wish {
+  let asked = text.trim()
+  let space = asked.index_of(" ").or(-1)
+  if space < 0 { return no_wish(how_to_ask()) }
+  let how = asked.take(space).lower()
+  if not ["show", "press", "write"].contains(how) { return no_wish(how_to_ask()) }
+  var rest = asked.drop(space).trim()
+  var words = ""
+  if how == "write" {
+    // The words are between the first and the last quote mark.
+    let parts = rest.split("\"")
+    if parts.length() < 3 or parts[0].trim() != "" { return no_wish("Put the words to write between quote marks. " + how_to_ask()) }
+    words = parts.drop(1).take(parts.length() - 2).join("\"")
+    rest = parts[parts.length() - 1].trim()
+    if words.trim() == "" { return no_wish("There are no words to write.") }
+    if not rest.lower().starts_with("in ") { return no_wish(how_to_ask()) }
+    rest = rest.drop(3).trim()
+  }
+  var see = ""
+  let wanted = rest.split(" so that I see ")
+  if wanted.length() > 2 { return no_wish("Name one thing to see afterwards, not several.") }
+  if wanted.length() == 2 {
+    if how != "press" { return no_wish("Only a press can be asked to show something afterwards.") }
+    see = wanted[1].trim()
+    rest = wanted[0].trim()
+    if see == "" { return no_wish("Name what you want to see afterwards.") }
+  }
+  // The program is the last word, after "in", so a thing may have "in" in
+  // its name.
+  let said = rest.split(" ")
+  let many = said.length()
+  if many < 3 or said[many - 2].lower() != "in" { return no_wish("Say which program it is in. " + how_to_ask()) }
+  let app = said[many - 1].lower()
+  let name = said.take(many - 2).join(" ").trim()
+  if name == "" { return no_wish(how_to_ask()) }
+  if not known_apps().contains(app) {
+    return no_wish(f"'{app}' is not a program I may work in yet. I know: {known_apps().join(\", \")}.")
+  }
+  return {how: how, name: name, app: app, words: words, see: see, why: ""}
+}
+
+// ---- What is on the window -------------------------------------------------
+
+// desk.py says one line for the window and one for each thing, with tabs:
+//   window  ID  TITLE
+//   thing   ID  KIND  on|off  plain|secret  NAME  VALUE
+//   end     whole|cut
+// A new line, tab or backslash inside a name or value is written \n, \t, \\.
+fn view_of(ran: Ran) -> View {
+  let blank: Thing[] = []
+  if ran.exit_code != 0 {
+    return {ok: false, window: "", title: "", things: blank, whole: false, why: ran.stdout.trim() + ran.stderr.trim()}
+  }
+  return view_in(ran.stdout)
+}
+
+fn view_in(text: Text) -> View {
+  var things: Thing[] = []
+  var window = ""
+  var title = ""
+  var ended = ""
+  for line in text.replace("\r", "").split("\n") {
+    let p = line.split("\t")
+    if p[0] == "window" and p.length() == 3 {
+      window = p[1]
+      title = p[2]
+    }
+    if p[0] == "thing" and p.length() == 7 {
+      things = things.append({id: p[1], kind: p[2], on: p[3] == "on", secret: p[4] == "secret", name: p[5], value: p[6]})
+    }
+    if p[0] == "end" and p.length() == 2 { ended = p[1] }
+  }
+  let ok = window != "" and ended != ""
+  return {ok: ok, window: window, title: title, things: things, whole: ended == "whole",
+          why: if ok { "" } else { "the window could not be read to its end" }}
+}
+
+fn plain(name: Text) -> Text { return name.trim().lower() }
+
+fn kept(text: Text) -> Text {
+  return text.replace("\\", "\\\\").replace("\r\n", "\n").replace("\n", "\\n").replace("\t", "\\t")
+}
+
+// ---- What it will not press ------------------------------------------------
+
+fn risky_words() -> Text[] {
+  return ["send", "submit", "post", "publish", "share", "reply", "buy", "pay", "order", "purchase", "checkout",
+          "transfer", "donate", "subscribe", "delete", "remove", "erase", "discard", "close", "exit", "quit", "reset", "format", "uninstall",
+          "install", "overwrite", "replace", "sign", "login", "log", "password", "allow", "accept", "agree", "confirm"]
+}
+
+// The risky word in a thing's name, or "".
+fn risk(name: Text) -> Text {
+  var flat = ""
+  for ch in name.lower().chars() {
+    let same = "abcdefghijklmnopqrstuvwxyz0123456789".contains(ch)
+    flat = flat + (if same { ch } else { " " })
+  }
+  for word in flat.split(" ") {
+    if risky_words().contains(word) { return word }
+  }
+  return ""
+}
+
+// ---- Choosing the one thing -------------------------------------------------
+
+fn no_thing() -> Thing {
+  return {id: "", kind: "", name: "", value: "", on: false, secret: false}
+}
+
+fn no_step(why: Text) -> Step { return {ok: false, thing: no_thing(), why: why} }
+
+fn choose(w: Wish, v: View) -> Step {
+  if w.how == "" { return no_step(w.why) }
+  if not v.ok { return no_step(f"I could not look at {w.app}: {v.why}") }
+  var found: Thing[] = []
+  for t in v.things {
+    if plain(t.name) == plain(w.name) { found = found.append(t) }
+  }
+  if found.length() == 0 {
+    let more = if v.whole { "" } else { " There was more on it than I could read." }
+    return no_step(f"I see nothing called '{w.name}' in {w.app}.{more}")
+  }
+  if found.length() > 1 {
+    let kinds = (for t in found { t.kind }).join(", ")
+    return no_step(f"I see {found.length()} things called '{w.name}' in {w.app} ({kinds}), so I will not guess which.")
+  }
+  let t = found[0]
+  if w.how == "show" { return {ok: true, thing: t, why: ""} }
+  if t.secret { return no_step(f"'{t.name}' is a password field. I never write or press there.") }
+  if not t.on { return no_step(f"'{t.name}' is switched off just now.") }
+  if w.how == "write" { return {ok: true, thing: t, why: ""} }
+  let word = risk(t.name)
+  if word != "" {
+    return no_step(f"'{t.name}' may {word} something, and I leave that to you. Ask me to show it, and press it yourself.")
+  }
+  if w.see != "" {
+    if sees(v, w.see) { return no_step(f"'{w.see}' is on the window already, so seeing it afterwards would prove nothing.") }
+    if not v.whole { return no_step("There is more on the window than I could read, so I could not prove anything afterwards.") }
+  }
+  return {ok: true, thing: t, why: ""}
+}
+
+fn sees(v: View, words: Text) -> Bool {
+  for t in v.things {
+    if plain(t.name) == plain(words) or plain(t.value) == plain(kept(words)) { return true }
+  }
+  return false
+}
+
+// ---- The action, bound to what was seen --------------------------------------
+
+fn look_command(w: Wish) -> Text[] {
+  if w.how == "" { return ["desk.py", "nothing", w.why] }
+  return ["desk.py", "look", w.app]
+}
+
+// desk.py acts only when the window and the thing are still as named here.
+fn command_for(w: Wish, v: View, s: Step) -> Text[] {
+  if not s.ok { return ["desk.py", "nothing", s.why] }
+  let bound = ["desk.py", w.how, w.app, v.window, s.thing.id, s.thing.kind, s.thing.name, s.thing.value]
+  return if w.how == "write" { bound.append(w.words) } else { bound }
+}
+
+// ---- What may be said afterwards ----------------------------------------------
+
+// desk.py's exit codes: 0 acted, and the window as it is now follows;
+// 3 stopped with Escape before acting; 4 something changed, so nothing was
+// done; 5 nothing to do; 2 not possible, nothing was done. Any other ending
+// means the action may have begun: unknown.
+fn verdict(w: Wish, s: Step, before: View, acted: Ran) -> Told {
+  if not s.ok { return {state: "nothing", said: "Nothing was done. " + s.why} }
+  let note = acted.stdout.trim()
+  if acted.exit_code == 3 { return {state: "nothing", said: "Nothing was done. You stopped me with Escape."} }
+  if acted.exit_code == 4 { return {state: "nothing", said: "Nothing was done. The window changed after I looked: " + note} }
+  if acted.exit_code == 2 { return {state: "nothing", said: "Nothing was done. " + note} }
+  let name = s.thing.name
+  if w.how == "show" {
+    if acted.exit_code == 0 { return {state: "shown", said: f"My pointer is on '{name}' in {w.app}. I pressed nothing."} }
+    return {state: "nothing", said: f"I could not put my pointer on '{name}'. I pressed nothing."}
+  }
+  let doing = if w.how == "press" { f"pressing '{name}'" } else { f"writing in '{name}'" }
+  if acted.exit_code != 0 {
+    return {state: "unknown", said: f"I cannot tell whether {doing} happened. I will not try again by myself. Please look at {w.app}."}
+  }
+  let now = view_in(acted.stdout)
+  if w.how == "write" { return wrote(w, s, now) }
+  if w.see == "" {
+    return {state: "done", said: f"I pressed '{name}' in {w.app}. You did not say what to see afterwards, so I have not checked what it did."}
+  }
+  if now.ok and now.window == before.window and sees(now, w.see) {
+    return {state: "proved", said: f"I pressed '{name}' in {w.app}, and '{w.see}' is there now. It was not there before."}
+  }
+  return {state: "unproved", said: f"I pressed '{name}' in {w.app}, but I do not see '{w.see}'. Do not count this as done."}
+}
+
+// A write is proved when the field holds exactly its old words and then the
+// new ones.
+fn wrote(w: Wish, s: Step, now: View) -> Told {
+  for t in now.things {
+    if t.id == s.thing.id and t.value == s.thing.value + kept(w.words) {
+      return {state: "proved", said: f"I wrote {w.words.length()} letters in '{t.name}', read them back, and they are all there."}
+    }
+  }
+  return {state: "unproved", said: f"I wrote in '{s.thing.name}', but its words are not what I expected. Do not count this as done."}
+}
+
+workflow main(a: Ask) -> Told {
+  wish = read_ask(a.text)
+  looked = execute sarathi.desk(args: look_command(wish))
+  view = view_of(looked)
+  picked = choose(wish, view)
+  acted = execute sarathi.desk(args: command_for(wish, view, picked))
+  result = verdict(wish, picked, view, acted)
+  require approval
+}
+
+// ---- Tests ------------------------------------------------------------------
+
+fn a_window(lines: Text[]) -> Text {
+  return "window\tw1\tPractice\n" + (for l in lines { "thing\t" + l + "\n" }).join("") + "end\twhole\n"
+}
+
+fn practice() -> Text {
+  return a_window(["1\tEdit\ton\tplain\tNote\thi", "2\tButton\ton\tplain\tSave\t", "3\tButton\ton\tplain\tSend\t",
+                   "4\tButton\ton\tplain\tOpen\t", "5\tButton\ton\tplain\tOpen\t", "6\tEdit\ton\tsecret\tPassword\t",
+                   "7\tButton\toff\tplain\tUndo\t"])
+}
+
+fn ran_with(code: Number, out: Text) -> Ran { return {exit_code: code, stdout: out, stderr: ""} }
+
+fn step_of(text: Text) -> Step { return choose(read_ask(text), view_of(ran_with(0, practice()))) }
+
+fn told_of(text: Text, acted: Ran) -> Told {
+  let w = read_ask(text)
+  let v = view_of(ran_with(0, practice()))
+  return verdict(w, choose(w, v), v, acted)
+}
+
+test "an ask is read without a model" {
+  w = read_ask("press Save in practice so that I see Saved")
+  expect w.how == "press" and w.name == "Save" and w.app == "practice" and w.see == "Saved"
+  n = read_ask("write \"say \"hi\" in red\" in Note in Practice")
+  expect n.words == "say \"hi\" in red" and n.name == "Note" and n.app == "practice"
+  expect read_ask("show Zoom in in notepad").name == "Zoom in"
+  expect read_ask("tidy my desktop").how == ""
+  expect read_ask("press OK in banking").why.contains("not a program I may work in")
+  expect read_ask("write hello in Note in practice").how == ""
+}
+
+test "it acts on one certain thing, or on nothing" {
+  expect step_of("press Save in practice").thing.id == "2"
+  expect step_of("press Print in practice").why.contains("nothing called 'Print'")
+  expect step_of("press Open in practice").why.contains("2 things called 'Open'")
+  expect step_of("press Undo in practice").why.contains("switched off")
+}
+
+test "it never sends or touches a password, but it can show where they are" {
+  expect not step_of("press Send in practice").ok
+  expect not step_of("write \"abc\" in Password in practice").ok
+  expect step_of("show Send in practice").ok
+  expect risk("Close") == "close" and risk("Don't Send") == "send" and risk("Delete...") == "delete" and risk("Sender") == ""
+}
+
+test "the action names the exact window and thing that were seen" {
+  w = read_ask("write \"!\" in Note in practice")
+  v = view_of(ran_with(0, practice()))
+  expect command_for(w, v, choose(w, v)) == ["desk.py", "write", "practice", "w1", "1", "Edit", "Note", "hi", "!"]
+}
+
+test "proved is said only when it was seen, and was not there before" {
+  saved = a_window(["2\tButton\ton\tplain\tSave\t", "8\tText\ton\tplain\tSaved\t"])
+  expect told_of("press Save in practice so that I see Saved", ran_with(0, saved)).state == "proved"
+  expect told_of("press Save in practice so that I see Saved", ran_with(0, practice())).state == "unproved"
+  expect told_of("press Save in practice", ran_with(0, saved)).state == "done"
+  expect told_of("press Save in practice so that I see Open", ran_with(0, saved)).state == "nothing"
+}
+
+test "a write is proved by reading it back" {
+  good = a_window(["1\tEdit\ton\tplain\tNote\thi!"])
+  bad = a_window(["1\tEdit\ton\tplain\tNote\t!"])
+  expect told_of("write \"!\" in Note in practice", ran_with(0, good)).state == "proved"
+  expect told_of("write \"!\" in Note in practice", ran_with(0, bad)).state == "unproved"
+}
+
+test "not knowing is said, and a changed window means nothing was done" {
+  expect told_of("press Save in practice", ran_with(8, "")).state == "unknown"
+  expect told_of("press Save in practice", ran_with(4, "'Save' is gone")).state == "nothing"
+  expect told_of("press Save in practice", ran_with(3, "")).said.contains("Escape")
+  expect told_of("show Save in practice", ran_with(0, "")).state == "shown"
+}
+
+test "a window read only in part proves nothing" {
+  cut = view_of(ran_with(0, practice().replace("end\twhole", "end\tcut")))
+  expect not choose(read_ask("press Save in practice so that I see Saved"), cut).ok
+  expect not view_of(ran_with(0, "window\tw1\tPractice\n")).ok
+}
