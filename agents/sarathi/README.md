@@ -39,7 +39,9 @@ there too.
 A yes is tied to those exact steps and counts once, but it does not prove who
 said it: any program running as you could write the answer file. So the hands
 never act in a window with such a file open, and a job with a step that cannot
-be undone is refused before you are asked. [job.kos](job.kos) holds the rules.
+be undone is refused before you are asked. A screen that starts the hands
+itself can use `python job.py run -`: the card and the yes then go through its
+own pipe, and an answer file is ignored. [job.kos](job.kos) holds the rules.
 
 ## What keeps it honest
 

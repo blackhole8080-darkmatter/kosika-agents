@@ -4,6 +4,7 @@ prove, and reports. job.kos and main.kos decide; this keeps the files and the
 clock.
 
     python job.py run JOB.json          ask, wait for the answer, do it, report
+    python job.py run -                 the same, but only for the program that starts it
     python job.py list                  the jobs, newest last
     python job.py answer ID yes|no      your answer, from a terminal
     python job.py stop ID               stop it before its next action
@@ -29,6 +30,21 @@ steps, so a yes counts for those steps only, and once. It does not prove who
 said it: any program running as you can write the answer file. So hands never
 act in a window that has such a file open, nor in Maya or a terminal, and a
 step that cannot be undone (send, buy, delete ...) is refused, yes or no.
+
+"run -" trusts no file for the yes. The program that starts it (Maya OS) holds
+both ends, each message one line of UTF-8:
+
+    in    the job, as in JOB.json, on one line
+    out   the card: {"id", "who", "title", "ask", "steps": [...], "seal", "ends_at"}
+          (or, when the job is refused, the end below straight away)
+    in    yes SEAL     anything else, or closing the pipe first, is a no
+    out   the end: {"id", "state", "report"}
+
+Show the card from this pipe, not from ID.job.json, which another program could
+change. ID.job.json is still written, for the progress, with "answer": "pipe";
+an ID.answer.json is ignored, and ID.stop still stops. This keeps others from
+answering Maya's card. It cannot keep a program from starting these hands with
+a yes of its own.
 """
 
 from __future__ import annotations
@@ -42,6 +58,7 @@ import secrets
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -98,8 +115,30 @@ def read(path: Path) -> dict:
     return got if isinstance(got, dict) else {}
 
 
+def line_in() -> str:
+    """One line from the program that started this one; empty when it is gone.
+    Read straight from the pipe, so a wait that ends early leaves no lock."""
+    got = b""
+    while not got.endswith(b"\n") and len(got) < 100_000:
+        try:
+            one = os.read(0, 1)
+        except OSError:
+            one = b""
+        if not one:
+            return ""
+        got += one
+    return got.decode("utf-8", "replace").strip()
+
+
+def line_out(value: dict) -> None:
+    try:
+        print(json.dumps(value, ensure_ascii=False), flush=True)
+    except OSError:  # nobody listens any more; the job's own file has it
+        pass
+
+
 class Job:
-    def __init__(self, asked: dict) -> None:
+    def __init__(self, asked: dict, piped: bool = False) -> None:
         steps = asked.get("steps")
         words = [asked.get(k, "") for k in ("who", "colour", "title")]
         if not isinstance(steps, list) or not all(isinstance(t, str) for t in [*steps, *words]):
@@ -114,6 +153,8 @@ class Job:
                     "steps": [{"ask": s, "state": "", "said": "", "at": ""} for s in steps],
                     "asked_at": now(), "ends_at": "", "at": "", "report": "", "events": []}
         self.now["seal"] = seal(self.now)
+        self.now["answer"] = "pipe" if piped else "file"
+        self.piped = piped
 
     def file(self, end: str) -> Path:
         return folder() / f"{self.id}{end}"
@@ -129,9 +170,17 @@ class Job:
     def wait(self, seconds: float) -> str:
         """yes, no or expired. The yes must carry the seal of these steps."""
         until = time.monotonic() + seconds
+        heard: list[str] = []
+        if self.piped:
+            threading.Thread(target=lambda: heard.append(line_in()), daemon=True).start()
         while time.monotonic() < until:
             if self.stopped():
                 return "no"
+            if self.piped:
+                if heard:
+                    return "yes" if heard[0] == f"yes {self.now['seal']}" else "no"
+                time.sleep(0.05)
+                continue
             answer = self.file(".answer.json")
             if answer.exists():
                 got = read(answer)
@@ -188,8 +237,11 @@ class Job:
             return self.now
         self.now.update(ask=card["ask"], ends_at=now(wait_seconds))
         self.become("waiting", said=card["ask"])
-        print(f"{card['ask']}\n" + "\n".join(f"  {n}. {s['ask']}" for n, s in enumerate(self.now["steps"], 1))
-              + f"\nAnswer with: python job.py answer {self.id} yes", flush=True)
+        if self.piped:
+            line_out({**{k: self.now[k] for k in ("id", "who", "title", "ask", "seal", "ends_at")}, "steps": [s["ask"] for s in self.now["steps"]]})
+        else:
+            print(f"{card['ask']}\n" + "\n".join(f"  {n}. {s['ask']}" for n, s in enumerate(self.now["steps"], 1))
+                  + f"\nAnswer with: python job.py answer {self.id} yes", flush=True)
         answer = self.wait(wait_seconds)
         if answer != "yes":
             self.become("expired" if answer == "expired" else "denied", "Nothing was done: " + ("nobody answered in time." if answer == "expired" else "you did not say yes."))
@@ -228,13 +280,18 @@ class Job:
 
 def main(args: list[str]) -> int:
     if len(args) == 2 and args[0] == "run":
+        piped = args[1] == "-"
         try:
-            job = Job(read(Path(args[1])))
+            asked = json.loads(line_in()) if piped else read(Path(args[1]))
+            job = Job(asked if isinstance(asked, dict) else {}, piped)
         except ValueError as exc:
-            print(exc)
+            line_out({"id": "", "state": "refused", "report": f"This is not a job: {exc}"}) if piped else print(exc)
             return 2
         end = job.run()
-        print(f"{end['state']}: {end['report']}")
+        if piped:
+            line_out({k: end[k] for k in ("id", "state", "report")})
+        else:
+            print(f"{end['state']}: {end['report']}")
         return 0 if end["state"] == "done" else 1
     if args == ["list"]:
         for file in sorted(folder().glob("*.job.json")):
@@ -246,7 +303,7 @@ def main(args: list[str]) -> int:
         if args[0] == "stop" and len(args) == 2 and job.get("state") in ("waiting", "working"):
             (folder() / f"{args[1]}.stop").touch()
             return 0
-        if args[0] == "answer" and len(args) == 3 and args[2] in ("yes", "no") and job.get("state") == "waiting":
+        if args[0] == "answer" and len(args) == 3 and args[2] in ("yes", "no") and job.get("state") == "waiting" and job.get("answer") == "file":
             write(folder() / f"{args[1]}.answer.json", {"yes": args[2] == "yes", "seal": job["seal"]})
             return 0
         print("no such job is waiting for that")

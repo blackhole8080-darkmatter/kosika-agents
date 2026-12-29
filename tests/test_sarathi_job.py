@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import subprocess
 import sys
 import threading
 import time
@@ -105,6 +106,49 @@ class PretendJobs(Jobs, OnPretendDesk):
         for bad in ({"who": "../x"}, {"who": "Anu", "colour": "--name"}, {"who": "Anu", "steps": "all"}):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 hands.Job({"colour": "pink", "title": "T", "steps": [NOTE], **bad})
+
+
+class PipedJobs(OnPretendDesk):
+    """The program that starts the hands holds the only way to say yes."""
+
+    def start(self, steps: list[str]) -> tuple[subprocess.Popen, dict]:
+        env = {**os.environ, **self.env, "KOSIKA_HANDS_HOME": str(self.work / "home"), "KOSIKA_KOSI_HOME": str(self.work / "home")}
+        ran = subprocess.Popen([sys.executable, str(HOME / "job.py"), "run", "-"], stdin=subprocess.PIPE,
+                               stdout=subprocess.PIPE, encoding="utf-8", env=env)
+        self.addCleanup(ran.communicate)
+        self.addCleanup(ran.kill)
+        job = {"who": "Anu", "colour": "pink", "title": "Café note", "steps": steps}
+        ran.stdin.write(json.dumps(job, ensure_ascii=False) + "\n")
+        ran.stdin.flush()
+        return ran, json.loads(ran.stdout.readline())
+
+    def answer(self, ran: subprocess.Popen, said: str) -> dict:
+        return json.loads(ran.communicate(said, timeout=120)[0].splitlines()[-1])
+
+    def test_the_starters_yes_counts_and_no_file_does(self) -> None:
+        file = self.desk()
+        ran, card = self.start([NOTE])
+        self.assertEqual((card["title"], card["steps"]), ("Café note", [NOTE]))
+        jobs = self.work / "home" / "jobs"
+        hands.write(jobs / f"{card['id']}.answer.json", {"yes": True, "seal": card["seal"]})
+        time.sleep(1.5)
+        self.assertEqual(hands.read(jobs / f"{card['id']}.job.json")["state"], "waiting")
+        self.assertEqual(self.acts(file), 0)
+        end = self.answer(ran, f"yes {card['seal']}\n")
+        self.assertEqual((end["state"], self.acts(file)), ("done", 1), end)
+
+    def test_anything_else_from_the_starter_is_a_no(self) -> None:
+        file = self.desk()
+        for said in ("no\n", "yes\n", "yes of-another-job\n", ""):
+            with self.subTest(said=said):
+                ran, _ = self.start([NOTE])
+                self.assertEqual(self.answer(ran, said)["state"], "denied")
+        self.assertEqual(self.acts(file), 0)
+
+    def test_a_refused_job_shows_no_card(self) -> None:
+        self.desk()
+        _, first = self.start(["press Send in practice so that I see Sent"])
+        self.assertEqual((first["state"], "seal" in first), ("refused", False))
 
 
 class RealJob(Jobs, OnRealWindow):
