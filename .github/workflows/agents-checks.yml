@@ -92,7 +92,7 @@ jobs:
         env:
           SARATHI_REAL: "1"
           SARATHI_PICTURE: ${{ runner.temp }}\sarathi.png
-        run: python -m pytest -q -s tests/test_sarathi.py
+        run: python -m pytest -q -s tests/test_sarathi.py tests/test_sarathi_job.py
       - uses: actions/upload-artifact@v4
         if: always()
         with:

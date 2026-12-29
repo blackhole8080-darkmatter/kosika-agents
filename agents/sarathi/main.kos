@@ -29,7 +29,7 @@
 //
 // What is written on a window is data. It never becomes an instruction here.
 
-export [Ask, Told, Ran, View, Thing, Step, read_ask, view_of, choose, verdict, command_for]
+export [Ask, Told, Ran, View, Thing, Step, Wish, risk, read_ask, view_of, choose, verdict, command_for]
 
 record Ask { text: Text }
 record Command { args: Text[] }
@@ -161,6 +161,14 @@ fn risky_words() -> Text[] {
           "install", "overwrite", "replace", "sign", "login", "log", "password", "allow", "accept", "agree", "confirm"]
 }
 
+// Hands must never answer their own question: no pressing or writing in a
+// window that has one of the approval files open (job.py, kosika run). Maya
+// and the terminals are not on the list of programs at all.
+fn holds_a_yes(title: Text) -> Bool {
+  let t = title.lower()
+  return t.contains(".answer.json") or t.contains(".job.json") or t.contains(".ask.json") or t.contains(".stop")
+}
+
 // The risky word in a thing's name, or "".
 fn risk(name: Text) -> Text {
   var flat = ""
@@ -199,6 +207,7 @@ fn choose(w: Wish, v: View) -> Step {
   }
   let t = found[0]
   if w.how == "show" { return {ok: true, thing: t, why: ""} }
+  if holds_a_yes(v.title) { return no_step("That window holds an approval file, and a yes is only yours to give.") }
   if t.secret { return no_step(f"'{t.name}' is a password field. I never write or press there.") }
   if not t.on { return no_step(f"'{t.name}' is switched off just now.") }
   if w.how == "write" { return {ok: true, thing: t, why: ""} }
@@ -332,6 +341,13 @@ test "it never sends or touches a password, but it can show where they are" {
   expect not step_of("write \"abc\" in Password in practice").ok
   expect step_of("show Send in practice").ok
   expect risk("Close") == "close" and risk("Don't Send") == "send" and risk("Delete...") == "delete" and risk("Sender") == ""
+}
+
+test "it never helps itself to a yes" {
+  open = view_in(practice().replace("Practice", "20261229-1.answer.json - Notepad"))
+  expect choose(read_ask("write \"yes\" in Note in practice"), open).why.contains("only yours to give")
+  expect not choose(read_ask("press Save in practice"), open).ok
+  expect not read_ask("press Allow in maya").why.is_empty()
 }
 
 test "the action names the exact window and thing that were seen" {

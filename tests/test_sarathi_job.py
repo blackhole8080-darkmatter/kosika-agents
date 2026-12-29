@@ -1,0 +1,119 @@
+"""A whole job for an agent's hands: one yes, several steps, one report. On
+Sarathi's pretend desktop anywhere, and in a real window on Windows."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import sys
+import threading
+import time
+import unittest
+
+from test_sarathi import HOME, OnPretendDesk, OnRealWindow
+
+spec = importlib.util.spec_from_file_location("sarathi_job", HOME / "job.py")
+hands = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(hands)
+
+NOTE = 'write "milk" in Note in practice'
+SAVE = "press Save in practice so that I see Saved"
+
+
+class Jobs:
+    """Gives a job a home of its own, and answers its card."""
+
+    def do(self, steps: list[str], answer: object = True, *, wait: float = 60, on=None, who: str = "Anu") -> dict:
+        os.environ["KOSIKA_HANDS_HOME"] = os.environ["KOSIKA_KOSI_HOME"] = str(self.work / "home")
+        self.addCleanup(os.environ.pop, "KOSIKA_HANDS_HOME", None)
+        self.addCleanup(os.environ.pop, "KOSIKA_KOSI_HOME", None)
+        if "SARATHI_PRETEND" in self.env:
+            os.environ["SARATHI_PRETEND"] = self.env["SARATHI_PRETEND"]
+            self.addCleanup(os.environ.pop, "SARATHI_PRETEND", None)
+        job = hands.Job({"who": who, "colour": "pink", "title": "Shopping note", "steps": steps})
+        over = threading.Event()
+
+        def person() -> None:
+            answered = False
+            while not over.is_set():
+                now = hands.read(job.file(".job.json"))
+                if now.get("state") == "waiting" and not answered and answer is not None:
+                    yes = {"yes": True, "seal": now["seal"]} if answer is True else answer
+                    hands.write(job.file(".answer.json"), yes)
+                    answered = True
+                if on and now:
+                    on(job, now)
+                time.sleep(0.05)
+
+        watching = threading.Thread(target=person)
+        watching.start()
+        try:
+            end = job.run(wait)
+        finally:
+            over.set()
+            watching.join()
+        self.assertEqual(hands.read(job.file(".job.json")), end)
+        self.assertEqual([e["n"] for e in end["events"]], list(range(1, len(end["events"]) + 1)))
+        return end
+
+
+class PretendJobs(Jobs, OnPretendDesk):
+    def states(self, end: dict) -> list[str]:
+        return [s["state"] for s in end["steps"]]
+
+    def test_one_yes_covers_the_steps_and_each_is_proved(self) -> None:
+        file = self.desk()
+        end = self.do([NOTE, "show Send in practice", SAVE])
+        self.assertEqual((end["state"], self.states(end), self.acts(file)), ("done", ["proved", "shown", "proved"], 2), end)
+        self.assertIn("all 3 steps are done", end["report"])
+
+    def test_without_a_true_yes_nothing_is_done(self) -> None:
+        file = self.desk()
+        for answer, state, wait in (({"yes": False}, "denied", 60), ({"yes": True, "seal": "of another job"}, "denied", 60),
+                                    ({"yes": "true"}, "denied", 60), (None, "expired", 1)):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.do([NOTE], answer, wait=wait)["state"], state)
+        self.assertEqual(self.acts(file), 0)
+
+    def test_it_stops_at_the_first_step_it_cannot_prove(self) -> None:
+        file = self.desk()
+        end = self.do(["press Save in practice so that I see Printed", NOTE])
+        self.assertEqual((end["state"], self.states(end), self.acts(file)), ("stopped", ["unproved", ""], 1), end)
+        file = self.desk()
+        end = self.do(["press Hang in practice so that I see Hung", NOTE])
+        self.assertEqual((end["state"], self.states(end), self.acts(file)), ("stopped", ["unknown", ""], 1), end)
+
+    def test_a_job_with_a_step_that_is_yours_is_never_asked(self) -> None:
+        file = self.desk()
+        end = self.do([NOTE, "press Send in practice so that I see Sent"])
+        self.assertEqual((end["state"], self.acts(file)), ("refused", 0))
+        self.assertIn("stays yours", end["report"])
+
+    def test_stop_ends_it_before_the_next_action(self) -> None:
+        file = self.desk()
+
+        def stop_after_one(job, now) -> None:
+            if now["steps"][0]["state"] == "proved":
+                job.file(".stop").touch()
+
+        end = self.do([NOTE, SAVE, "show Note in practice"], on=stop_after_one)
+        self.assertEqual((end["state"], self.states(end)[0], self.acts(file)), ("stopped", "proved", 1), end)
+        self.assertIn("you pressed Stop", end["report"])
+
+    def test_names_that_are_not_names_are_refused(self) -> None:
+        for bad in ({"who": "../x"}, {"who": "Anu", "colour": "--name"}, {"who": "Anu", "steps": "all"}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                hands.Job({"colour": "pink", "title": "T", "steps": [NOTE], **bad})
+
+
+class RealJob(Jobs, OnRealWindow):
+    def test_a_real_job(self) -> None:
+        end = self.do([NOTE, SAVE, "show Send in practice"])
+        self.picture()
+        print("\n".join(e["said"] for e in end["events"]))
+        self.assertEqual(end["state"], "done", end)
+
+
+if __name__ == "__main__":
+    unittest.main()

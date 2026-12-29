@@ -66,7 +66,7 @@ class Sarathi(unittest.TestCase):
         return ast.literal_eval(said[-1]) if run.returncode == 0 and said else None
 
 
-class PretendDesktop(Sarathi):
+class OnPretendDesk(Sarathi):
     def desk(self, **more: object) -> Path:
         file = self.work / "desk.json"
         file.write_text(json.dumps({"window": "w1", "title": "Kosika practice", "things": THINGS, **more}), encoding="utf-8")
@@ -76,6 +76,8 @@ class PretendDesktop(Sarathi):
     def acts(self, file: Path) -> int:
         return json.loads(file.read_text(encoding="utf-8")).get("acts", 0)
 
+
+class PretendDesktop(OnPretendDesk):
     def check(self, text: str, state: str, acts: int, **more: object) -> dict:
         file = self.desk(**more)
         told = self.told(text)
@@ -126,7 +128,7 @@ class PretendDesktop(Sarathi):
 
 @unittest.skipUnless(sys.platform == "win32" and os.environ.get("SARATHI_REAL"),
                      "a real window needs Windows and SARATHI_REAL=1, with nobody using the screen")
-class RealWindow(Sarathi):
+class OnRealWindow(Sarathi):
     def setUp(self) -> None:
         super().setUp()
         window = subprocess.Popen(["powershell", "-NoProfile", "-STA", "-ExecutionPolicy", "Bypass", "-File",
@@ -161,6 +163,8 @@ class RealWindow(Sarathi):
                             "[System.Drawing.Graphics]::FromImage($p).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size);"
                             "$p.Save($env:SARATHI_PICTURE)"], check=False)
 
+
+class RealWindow(OnRealWindow):
     def test_a_real_window(self) -> None:
         self.check("press Save in practice so that I see Saved", "proved")
         self.check('write "buy milk" in Note in practice', "proved")

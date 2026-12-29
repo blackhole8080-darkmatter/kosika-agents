@@ -1,0 +1,114 @@
+// A job for an agent's hands: several of Sarathi's steps, your one yes to
+// exactly those steps, and a report of what happened. job.py keeps the files
+// and the clock; what may be asked, when to stop and what is said is here.
+//
+//   python -m kosika.cli test job.kos
+
+import "main.kos"
+
+export [Job, Card, Next, Report, card_for, next_for, report_for]
+
+record Job { who: Text title: Text steps: Text[] }
+// ask is the question on the card; apps are the programs it would touch.
+record Card { ok: Bool why: Text ask: Text apps: Text[] }
+record Ending { state: Text }
+record Next { go: Bool why: Text }
+// One step as it ended; state is Sarathi's word, or "" when never begun.
+record Done { ask: Text state: Text said: Text }
+record Ended { who: Text title: Text why: Text steps: Done[] }
+record Report { state: Text text: Text proof: Text }
+
+fn most_steps() -> Number { return 12 }
+
+fn no_card(why: Text) -> Card {
+  let none: Text[] = []
+  return {ok: false, why: why, ask: "", apps: none}
+}
+
+// A job is refused whole when one step could not be done or proved, so you
+// are never asked about a job that is known to fail.
+fn step_fault(text: Text) -> Text {
+  let w = read_ask(text)
+  if w.how == "" { return w.why }
+  if w.how == "press" {
+    let word = risk(w.name)
+    if word != "" { return f"'{w.name}' may {word} something, and that stays yours." }
+    if w.see == "" { return "a press in a job must say what I will see afterwards, or nobody knows whether to go on." }
+  }
+  return ""
+}
+
+fn card_for(j: Job) -> Card {
+  if j.who.trim() == "" or j.title.trim() == "" { return no_card("A job needs who does it and a title.") }
+  if j.steps.length() == 0 { return no_card("A job needs at least one step.") }
+  if j.steps.length() > most_steps() { return no_card(f"A job may have at most {most_steps()} steps.") }
+  var apps: Text[] = []
+  var n = 0
+  for s in j.steps {
+    n = n + 1
+    let fault = step_fault(s)
+    if fault != "" { return no_card(f"Step {n} cannot be in a job: {fault}") }
+    let app = read_ask(s).app
+    if not apps.contains(app) { apps = apps.append(app) }
+  }
+  let many = if n == 1 { "this 1 step" } else { f"these {n} steps" }
+  return {ok: true, why: "", apps: apps,
+          ask: f"May {j.who} do {many} in {apps.join(\" and \")}, once? It stops at the first one it cannot prove."}
+}
+
+// After a step: go on only from something certain.
+fn next_for(state: Text) -> Next {
+  if state == "proved" or state == "shown" { return {go: true, why: ""} }
+  if state == "unknown" { return {go: false, why: "I cannot tell whether that step happened"} }
+  if state == "unproved" { return {go: false, why: "that step did not show what it should"} }
+  return {go: false, why: "that step was not done"}
+}
+
+fn report_for(e: Ended) -> Report {
+  let sure = for s in e.steps where next_for(s.state).go { s }
+  let begun = for s in e.steps where s.state != "" { s }
+  let all = e.steps.length()
+  let count = f"{sure.length()} of {all} steps"
+  if sure.length() == all and e.why == "" {
+    return {state: "done", text: f"{e.title}: all {all} steps are done, and each was checked on the window.", proof: f"{count} seen on the window"}
+  }
+  let last = if begun.length() > sure.length() { " " + begun[begun.length() - 1].said } else { "" }
+  let left = all - begun.length()
+  let rest = if left == 0 { "" } else if left == 1 { " The last step was not begun." } else { f" {left} steps were not begun." }
+  return {state: "stopped", proof: "",
+          text: f"{e.title}: I stopped after {count}, because {e.why}.{last}{rest}"}
+}
+
+workflow card(j: Job) -> Card { out = card_for(j) }
+workflow after(e: Ending) -> Next { out = next_for(e.state) }
+workflow report(e: Ended) -> Report { out = report_for(e) }
+
+test "a good job gets one plain question" {
+  c = card_for({who: "Anu", title: "Shopping note", steps: ["write \"milk\" in Note in practice", "press Save in practice so that I see Saved"]})
+  expect c.ok and c.apps == ["practice"]
+  expect c.ask == "May Anu do these 2 steps in practice, once? It stops at the first one it cannot prove."
+}
+
+test "a job with one bad step is refused before you are asked" {
+  expect card_for({who: "Anu", title: "T", steps: ["show Save in practice", "press Send in practice so that I see Sent"]}).why.contains("Step 2")
+  expect card_for({who: "Anu", title: "T", steps: ["press Save in practice"]}).why.contains("what I will see")
+  expect not card_for({who: "Anu", title: "T", steps: ["tidy my desktop"]}).ok
+  expect not card_for({who: "Anu", title: "T", steps: []}).ok
+  expect not card_for({who: "Anu", title: "T", steps: for i in 0 until 13 { "show Save in practice" }}).ok
+}
+
+test "it goes on only from a proved or shown step" {
+  expect next_for("proved").go and next_for("shown").go
+  expect not next_for("done").go and not next_for("unproved").go and not next_for("unknown").go and not next_for("nothing").go
+}
+
+test "the report never claims more than was seen" {
+  a: Done = {ask: "a", state: "proved", said: "A."}
+  b: Done = {ask: "b", state: "unproved", said: "I pressed B, but I do not see it."}
+  c: Done = {ask: "c", state: "", said: ""}
+  expect report_for({who: "Anu", title: "T", why: "", steps: [a, a]}).state == "done"
+  r = report_for({who: "Anu", title: "T", why: "that step did not show what it should", steps: [a, b, c]})
+  expect r.state == "stopped" and r.proof == ""
+  expect r.text == "T: I stopped after 1 of 3 steps, because that step did not show what it should. I pressed B, but I do not see it. The last step was not begun."
+  expect report_for({who: "Anu", title: "T", why: "you pressed Stop", steps: [a, a]}).state == "stopped"
+}
