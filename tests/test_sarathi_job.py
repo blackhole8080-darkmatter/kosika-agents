@@ -122,27 +122,47 @@ class PipedJobs(OnPretendDesk):
         ran.stdin.flush()
         return ran, json.loads(ran.stdout.readline())
 
-    def answer(self, ran: subprocess.Popen, said: str) -> dict:
-        return json.loads(ran.communicate(said, timeout=120)[0].splitlines()[-1])
+    def answer(self, ran: subprocess.Popen, said: str) -> list[dict]:
+        """Everything after the card. An empty answer closes the pipe."""
+        if not said:
+            return [json.loads(line) for line in ran.communicate(timeout=120)[0].splitlines()]
+        ran.stdin.write(said)
+        ran.stdin.flush()
+        lines = [json.loads(ran.stdout.readline())]
+        while "report" not in lines[-1]:
+            lines.append(json.loads(ran.stdout.readline()))
+        return lines
 
     def test_the_starters_yes_counts_and_no_file_does(self) -> None:
         file = self.desk()
         ran, card = self.start([NOTE])
-        self.assertEqual((card["title"], card["steps"]), ("Café note", [NOTE]))
+        self.assertEqual((card["title"], card["steps"], card["apps"]), ("Café note", [NOTE], ["practice"]))
         jobs = self.work / "home" / "jobs"
         hands.write(jobs / f"{card['id']}.answer.json", {"yes": True, "seal": card["seal"]})
         time.sleep(1.5)
         self.assertEqual(hands.read(jobs / f"{card['id']}.job.json")["state"], "waiting")
         self.assertEqual(self.acts(file), 0)
-        end = self.answer(ran, f"yes {card['seal']}\n")
-        self.assertEqual((end["state"], self.acts(file)), ("done", 1), end)
+        *events, end = self.answer(ran, f"yes {card['seal']}\n")
+        self.assertEqual((end["state"], end["steps"], self.acts(file)), ("done", ["proved"], 1), end)
+        self.assertEqual([e["n"] for e in events], [2, 3, 4])
+
+    def test_it_stops_when_its_screen_is_gone(self) -> None:
+        file = self.desk()
+        ran, card = self.start([NOTE, SAVE, "show Note in practice"])
+        ran.stdin.write(f"yes {card['seal']}\n")
+        ran.stdin.flush()
+        while json.loads(ran.stdout.readline())["steps"][0] != "proved":
+            pass
+        end = json.loads(ran.communicate(timeout=120)[0].splitlines()[-1])
+        self.assertEqual((end["state"], end["steps"][0], end["steps"][2]), ("stopped", "proved", ""), end)
+        self.assertEqual(self.acts(file), 1)
 
     def test_anything_else_from_the_starter_is_a_no(self) -> None:
         file = self.desk()
         for said in ("no\n", "yes\n", "yes of-another-job\n", ""):
             with self.subTest(said=said):
                 ran, _ = self.start([NOTE])
-                self.assertEqual(self.answer(ran, said)["state"], "denied")
+                self.assertEqual(self.answer(ran, said)[-1]["state"], "denied")
         self.assertEqual(self.acts(file), 0)
 
     def test_a_refused_job_shows_no_card(self) -> None:

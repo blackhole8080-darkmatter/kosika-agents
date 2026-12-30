@@ -35,14 +35,21 @@ step that cannot be undone (send, buy, delete ...) is refused, yes or no.
 both ends, each message one line of UTF-8:
 
     in    the job, as in JOB.json, on one line
-    out   the card: {"id", "who", "title", "ask", "steps": [...], "seal", "ends_at"}
+    out   the card: {"id", "who", "title", "ask", "steps": [...], "apps": [...], "seal", "ends_at"}
           (or, when the job is refused, the end below straight away)
     in    yes SEAL     anything else, or closing the pipe first, is a no
-    out   the end: {"id", "state", "report"}
+    out   an event for each thing that happens: {"id", "n", "at", "state",
+          "said", "steps": [the state of each step, "" when not begun]}
+    out   the end: {"id", "state", "report", "steps"}
+
+Keep the pipe open while it works. Any further line, or closing the pipe, stops
+the job before its next action, so hands never work on after their screen is
+gone. Every line can be told by its fields: the card has "seal", an event has
+"n", the end has "report".
 
 Show the card from this pipe, not from ID.job.json, which another program could
-change. ID.job.json is still written, for the progress, with "answer": "pipe";
-an ID.answer.json is ignored, and ID.stop still stops. This keeps others from
+change. ID.job.json is still written, as the record, with "answer": "pipe"; an
+ID.answer.json is ignored, and ID.stop still stops. This keeps others from
 answering Maya's card. It cannot keep a program from starting these hands with
 a yes of its own.
 """
@@ -155,6 +162,7 @@ class Job:
         self.now["seal"] = seal(self.now)
         self.now["answer"] = "pipe" if piped else "file"
         self.piped = piped
+        self.gone = False
 
     def file(self, end: str) -> Path:
         return folder() / f"{self.id}{end}"
@@ -163,9 +171,23 @@ class Job:
         self.now.update(state=state, at=now(), report=report)
         self.now["events"].append({"n": len(self.now["events"]) + 1, "at": self.now["at"], "said": said or report or state})
         write(self.file(".job.json"), self.now)
+        if self.piped and state == "working":
+            event = self.now["events"][-1]
+            line_out({"id": self.id, "n": event["n"], "at": event["at"], "state": state, "said": event["said"], "steps": self.states()})
+
+    def states(self) -> list[str]:
+        return [s["state"] for s in self.now["steps"]]
 
     def stopped(self) -> bool:
-        return self.file(".stop").exists()
+        return self.gone or self.file(".stop").exists()
+
+    def why_stopped(self) -> str:
+        return "you pressed Stop" if self.file(".stop").exists() or not self.gone else "the screen that asked stopped it or was closed"
+
+    def listen(self) -> None:
+        """After the yes: any more from the starter, or its end, means stop."""
+        line_in()
+        self.gone = True
 
     def wait(self, seconds: float) -> str:
         """yes, no or expired. The yes must carry the seal of these steps."""
@@ -238,7 +260,7 @@ class Job:
         self.now.update(ask=card["ask"], ends_at=now(wait_seconds))
         self.become("waiting", said=card["ask"])
         if self.piped:
-            line_out({**{k: self.now[k] for k in ("id", "who", "title", "ask", "seal", "ends_at")}, "steps": [s["ask"] for s in self.now["steps"]]})
+            line_out({**{k: self.now[k] for k in ("id", "who", "title", "ask", "seal", "ends_at")}, "steps": [s["ask"] for s in self.now["steps"]], "apps": card["apps"]})
         else:
             print(f"{card['ask']}\n" + "\n".join(f"  {n}. {s['ask']}" for n, s in enumerate(self.now["steps"], 1))
                   + f"\nAnswer with: python job.py answer {self.id} yes", flush=True)
@@ -246,11 +268,13 @@ class Job:
         if answer != "yes":
             self.become("expired" if answer == "expired" else "denied", "Nothing was done: " + ("nobody answered in time." if answer == "expired" else "you did not say yes."))
             return self.now
+        if self.piped:
+            threading.Thread(target=self.listen, daemon=True).start()
         self.become("working", said="You said yes.")
         why = ""
         for n, step in enumerate(self.now["steps"], 1):
             if self.stopped():
-                why = "you pressed Stop"
+                why = self.why_stopped()
                 break
             step.update(state="working", at=now())
             self.become("working", said=f"Step {n} began: {step['ask']}")
@@ -259,7 +283,7 @@ class Job:
             self.become("working", said=f"Step {n}, {told['state']}: {told['said']}")
             go = rule("after", e={"state": told["state"]})
             if not go["go"]:
-                why = "you pressed Stop" if self.stopped() and told["state"] == "nothing" else go["why"]
+                why = self.why_stopped() if self.stopped() and told["state"] == "nothing" else go["why"]
                 break
         end = rule("report", e={"who": self.now["who"], "title": self.now["title"], "why": why,
                                 "steps": [{k: s[k] for k in ("ask", "state", "said")} for s in self.now["steps"]]})
@@ -285,11 +309,11 @@ def main(args: list[str]) -> int:
             asked = json.loads(line_in()) if piped else read(Path(args[1]))
             job = Job(asked if isinstance(asked, dict) else {}, piped)
         except ValueError as exc:
-            line_out({"id": "", "state": "refused", "report": f"This is not a job: {exc}"}) if piped else print(exc)
+            line_out({"id": "", "state": "refused", "report": f"This is not a job: {exc}", "steps": []}) if piped else print(exc)
             return 2
         end = job.run()
         if piped:
-            line_out({k: end[k] for k in ("id", "state", "report")})
+            line_out({**{k: end[k] for k in ("id", "state", "report")}, "steps": job.states()})
         else:
             print(f"{end['state']}: {end['report']}")
         return 0 if end["state"] == "done" else 1
