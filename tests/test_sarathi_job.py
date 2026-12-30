@@ -165,6 +165,16 @@ class PipedJobs(OnPretendDesk):
                 self.assertEqual(self.answer(ran, said)[-1]["state"], "denied")
         self.assertEqual(self.acts(file), 0)
 
+    def test_yes_can_be_typed_where_it_is_asked(self) -> None:
+        file, job = self.desk(), self.work / "job.json"
+        job.write_text(json.dumps({"who": "Anu", "title": "Note", "steps": [NOTE]}), encoding="utf-8")
+        env = {**os.environ, **self.env, "KOSIKA_HANDS_HOME": str(self.work / "home"), "KOSIKA_KOSI_HOME": str(self.work / "home")}
+        for said, state, acts in (("no\n", "denied", 0), ("yes\n", "done", 1)):
+            ran = subprocess.run([sys.executable, str(HOME / "job.py"), "here", str(job)], input=said,
+                                 stdout=subprocess.PIPE, encoding="utf-8", env=env, timeout=120)
+            self.assertIn(f"{state}: ", ran.stdout)
+            self.assertEqual(self.acts(file), acts)
+
     def test_a_refused_job_shows_no_card(self) -> None:
         self.desk()
         _, first = self.start(["press Send in practice so that I see Sent"])

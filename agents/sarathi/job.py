@@ -4,6 +4,7 @@ prove, and reports. job.kos and main.kos decide; this keeps the files and the
 clock.
 
     python job.py run JOB.json          ask, wait for the answer, do it, report
+    python job.py here JOB.json         the same, but you type yes in this window
     python job.py run -                 the same, but only for the program that starts it
     python job.py list                  the jobs, newest last
     python job.py answer ID yes|no      your answer, from a terminal
@@ -145,7 +146,7 @@ def line_out(value: dict) -> None:
 
 
 class Job:
-    def __init__(self, asked: dict, piped: bool = False) -> None:
+    def __init__(self, asked: dict, piped: bool = False, typed: bool = False) -> None:
         steps = asked.get("steps")
         words = [asked.get(k, "") for k in ("who", "colour", "title")]
         if not isinstance(steps, list) or not all(isinstance(t, str) for t in [*steps, *words]):
@@ -160,8 +161,9 @@ class Job:
                     "steps": [{"ask": s, "state": "", "said": "", "at": ""} for s in steps],
                     "asked_at": now(), "ends_at": "", "at": "", "report": "", "events": []}
         self.now["seal"] = seal(self.now)
-        self.now["answer"] = "pipe" if piped else "file"
+        self.now["answer"] = "pipe" if piped else "typed" if typed else "file"
         self.piped = piped
+        self.typed = typed
         self.gone = False
 
     def file(self, end: str) -> Path:
@@ -171,6 +173,8 @@ class Job:
         self.now.update(state=state, at=now(), report=report)
         self.now["events"].append({"n": len(self.now["events"]) + 1, "at": self.now["at"], "said": said or report or state})
         write(self.file(".job.json"), self.now)
+        if self.typed and state == "working":
+            print(self.now["events"][-1]["said"], flush=True)
         if self.piped and state == "working":
             event = self.now["events"][-1]
             line_out({"id": self.id, "n": event["n"], "at": event["at"], "state": state, "said": event["said"], "steps": self.states()})
@@ -193,14 +197,14 @@ class Job:
         """yes, no or expired. The yes must carry the seal of these steps."""
         until = time.monotonic() + seconds
         heard: list[str] = []
-        if self.piped:
+        if self.piped or self.typed:
             threading.Thread(target=lambda: heard.append(line_in()), daemon=True).start()
         while time.monotonic() < until:
             if self.stopped():
                 return "no"
-            if self.piped:
+            if self.piped or self.typed:
                 if heard:
-                    return "yes" if heard[0] == f"yes {self.now['seal']}" else "no"
+                    return "yes" if heard[0] == ("yes" if self.typed else f"yes {self.now['seal']}") else "no"
                 time.sleep(0.05)
                 continue
             answer = self.file(".answer.json")
@@ -263,7 +267,7 @@ class Job:
             line_out({**{k: self.now[k] for k in ("id", "who", "title", "ask", "seal", "ends_at")}, "steps": [s["ask"] for s in self.now["steps"]], "apps": card["apps"]})
         else:
             print(f"{card['ask']}\n" + "\n".join(f"  {n}. {s['ask']}" for n, s in enumerate(self.now["steps"], 1))
-                  + f"\nAnswer with: python job.py answer {self.id} yes", flush=True)
+                  + ("\nType yes and press Enter. Anything else is a no." if self.typed else f"\nAnswer with: python job.py answer {self.id} yes"), flush=True)
         answer = self.wait(wait_seconds)
         if answer != "yes":
             self.become("expired" if answer == "expired" else "denied", "Nothing was done: " + ("nobody answered in time." if answer == "expired" else "you did not say yes."))
@@ -303,11 +307,11 @@ class Job:
 
 
 def main(args: list[str]) -> int:
-    if len(args) == 2 and args[0] == "run":
-        piped = args[1] == "-"
+    if len(args) == 2 and args[0] in ("run", "here"):
+        piped, typed = args == ["run", "-"], args[0] == "here"
         try:
             asked = json.loads(line_in()) if piped else read(Path(args[1]))
-            job = Job(asked if isinstance(asked, dict) else {}, piped)
+            job = Job(asked if isinstance(asked, dict) else {}, piped, typed)
         except ValueError as exc:
             line_out({"id": "", "state": "refused", "report": f"This is not a job: {exc}", "steps": []}) if piped else print(exc)
             return 2
