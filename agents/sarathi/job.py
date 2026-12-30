@@ -78,6 +78,7 @@ from kosika.runtime import run as run_kos
 HERE = Path(__file__).resolve().parent
 WAIT_SECONDS = 600
 STEP_SECONDS = 150
+DRAW_SECONDS = 120
 _ID = re.compile(r"[0-9]{8}-[0-9]{6}-[0-9a-f]{6}")
 _NAME = re.compile(r"[A-Za-z][A-Za-z0-9-]{0,23}")
 _COLOUR = re.compile(r"#[0-9a-fA-F]{6}|[a-z]{0,12}")
@@ -153,6 +154,24 @@ def remember(app: str, name: str, shows: str) -> None:
     if known.get(name) != shows:
         known[name] = shows
         write(file, seen)
+
+
+def draw_pointer(who: str, colour: str) -> subprocess.Popen | None:
+    """Draw the agent's pointer while the person reads the card. The first time
+    takes most of a minute on a small laptop; afterwards the pictures are kept.
+    It shows nothing. A pointer that cannot be drawn is told by its step."""
+    if sys.platform != "win32" or os.environ.get("SARATHI_PRETEND"):
+        return None
+    env = dict(os.environ)
+    beside = HERE.parents[2] / "kosika"
+    if beside.exists():
+        env.setdefault("KOSIKA_HOME", str(beside))
+    try:
+        return subprocess.Popen([sys.executable, str(HERE.parent / "hands" / "pointer.py"), "--name", who, "--colour", colour, "--draw"],
+                                env=env, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), stdin=subprocess.DEVNULL,
+                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    except OSError:
+        return None
 
 
 class Job:
@@ -278,6 +297,7 @@ class Job:
         else:
             print(f"{card['ask']}\n" + "\n".join(f"  {n}. {s['ask']}" for n, s in enumerate(self.now["steps"], 1))
                   + ("\nType yes and press Enter. Anything else is a no." if self.typed else f"\nAnswer with: python job.py answer {self.id} yes"), flush=True)
+        drawing = draw_pointer(self.now["who"], self.now["colour"])
         answer = self.wait(wait_seconds)
         if answer != "yes":
             self.become("expired" if answer == "expired" else "denied", "Nothing was done: " + ("nobody answered in time." if answer == "expired" else "you did not say yes."))
@@ -285,6 +305,9 @@ class Job:
         if self.piped:
             threading.Thread(target=self.listen, daemon=True).start()
         self.become("working", said="You said yes.")
+        until = time.monotonic() + DRAW_SECONDS
+        while drawing and drawing.poll() is None and time.monotonic() < until and not self.stopped():
+            time.sleep(0.05)
         why = ""
         for n, step in enumerate(self.now["steps"], 1):
             if self.stopped():

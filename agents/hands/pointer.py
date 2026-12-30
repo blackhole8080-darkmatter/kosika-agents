@@ -195,8 +195,13 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--name", default="Kosika")
     parser.add_argument("--colour", default="")
+    parser.add_argument("--draw", action="store_true", help="only draw and keep the pictures; show nothing")
     args = parser.parse_args()
     scale = scale_here()
+    if args.draw:
+        for state in STATES:
+            picture(args.name, args.colour, state, scale)
+        return
     windows, tips = {}, {}
     for state in STATES:
         png, tips[state] = picture(args.name, args.colour, state, scale)

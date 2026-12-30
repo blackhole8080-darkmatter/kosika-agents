@@ -5,7 +5,7 @@
     python plan.py -                        for a program such as Maya OS
 
 "-" reads one line of JSON, {"app", "ask"}, and answers with one line:
-{"ok", "why", "job"}. The job goes to `job.py run -`, which asks the person.
+{"ok", "why", "by", "job"}, where by is the model that planned. The job goes to `job.py run -`, which asks the person.
 Nothing is pressed or written here: this looks at the window once, and the
 model's choice is only a proposal. plan.kos makes the steps and checks them.
 
@@ -46,12 +46,16 @@ def shape(names: list[str]) -> dict:
         "can": {"enum": ["yes", "no"]}, "why": {"type": "string"}, "steps": {"type": "array", "items": step, "maxItems": 6}}}
 
 
+def by() -> str:
+    return os.environ.get("SARATHI_MODEL") or "qwen3:4b-instruct"
+
+
 def ollama(rules: str, window: str, form: dict) -> str:
     host = os.environ.get("OLLAMA_HOST") or "127.0.0.1:11434"
     host = host.split("://")[-1].rstrip("/").replace("0.0.0.0", "127.0.0.1")
     if host.rsplit(":", 1)[0] not in ("127.0.0.1", "localhost", "[::1]"):
         raise OSError("the model must be on this computer")
-    ask = {"model": os.environ.get("SARATHI_MODEL") or "qwen3:4b-instruct", "stream": False, "format": form,
+    ask = {"model": by(), "stream": False, "format": form,
            "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 300, "repeat_penalty": 1.0},
            "messages": [{"role": "system", "content": rules}, {"role": "user", "content": window}]}
     local = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -61,7 +65,7 @@ def ollama(rules: str, window: str, form: dict) -> str:
 
 
 def no(why: str) -> dict:
-    return {"ok": False, "why": why, "job": None}
+    return {"ok": False, "why": why, "by": by(), "job": None}
 
 
 def plan(app: str, ask: str, who: str = "Sarathi", colour: str = "gold", model=ollama) -> dict:
@@ -88,7 +92,7 @@ def plan(app: str, ask: str, who: str = "Sarathi", colour: str = "gold", model=o
     end = rule("check", a={"app": app, "who": who, "ask": ask, "plan": chosen, "seen": seen})
     if not end["ok"]:
         return no(end["why"])
-    return {"ok": True, "why": "", "job": {"who": who, "colour": colour, "title": ask, "steps": end["steps"]}}
+    return {"ok": True, "why": "", "by": by(), "job": {"who": who, "colour": colour, "title": ask, "steps": end["steps"]}}
 
 
 def main(args: list[str]) -> int:

@@ -41,6 +41,7 @@ class Plans(OnPretendDesk):
         planner.job.remember("practice", "Save", "Saved")
         end = self.plan(*asked)
         self.assertEqual(end["job"]["steps"], ['write "milk" in Note in practice', "press Save in practice so that I see Saved"])
+        self.assertEqual(end["by"], "qwen3:4b-instruct")
         self.assertIn('button "Save", pressing it shows "Saved"', self.window)
 
     def test_no_password_is_told_to_the_model(self) -> None:
