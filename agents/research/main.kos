@@ -65,20 +65,21 @@ fn arxiv_link(text: Text) -> Text {
   return ""
 }
 
-// Which door a message takes: "help" written here, "paper", "survey" and
-// "digest" for the digest, anything else for the researcher.
+// Which door a message takes: "help" written here, "paper", "survey",
+// "shelf" and "digest" for the digest, anything else for the researcher.
 fn kind_of(text: Text) -> Text {
   let lower = text.lower().trim()
   if lower == "help" or lower.contains("what can you do") { return "help" }
   if not arxiv_link(text).is_empty() { return "paper" }
   if lower.contains("biorxiv.org/content/") { return "paper" }
   if lower == "survey" or lower.starts_with("survey ") { return "survey" }
+  if lower.starts_with("look up ") { return "shelf" }
   if lower == "evening" or lower == "digest" or lower.starts_with("digest ") { return "digest" }
   return "ask"
 }
 
 fn help_text() -> Text {
-  return "I am the front door to the research agents. Say:\nany question, find WORDS, read FILE or summarize FILE: answered from your folder by the researcher, with an exact quote and its line\na paper's link — arXiv, like https://arxiv.org/abs/2610.23850, or bioRxiv: the paper explained and drawn as a page of figures, sent to your phone with its link\nsurvey TOPIC: several papers on the topic found on arXiv, each drawn from its own abstract, and read together — where they agree, where they differ, what is open, with citations\nevening: tonight's lesson from today's papers\ndigest: today's round of new papers\nhelp: this\nThe routing is code, not a model, and the one who answers is named in the run's record."
+  return "I am the front door to the research agents. Say:\nany question, find WORDS, read FILE or summarize FILE: answered from your folder by the researcher, with an exact quote and its line\na paper's link — arXiv, like https://arxiv.org/abs/2610.23850, or bioRxiv: the paper explained and drawn as a page of figures, sent to your phone with its link\nsurvey TOPIC: several papers on the topic found on arXiv, each drawn from its own abstract, and read together — where they agree, where they differ, what is open, with citations\nlook up QUESTION: answered from every paper the digest has read so far, with an exact quote and its link\nevening: tonight's lesson from today's papers\ndigest: today's round of new papers\nhelp: this\nThe routing is code, not a model, and the one who answers is named in the run's record."
 }
 
 // ---------------------------------------------------------------- handing over
@@ -124,6 +125,7 @@ workflow main(msg: Msg) -> Said {
     case "paper" { call hand({name: "digest", msg: msg}) }
     case "digest" { call hand({name: "digest", msg: msg}) }
     case "survey" { call hand({name: "digest", msg: msg}) }
+    case "shelf" { call hand({name: "digest", msg: msg}) }
     case _ { call hand({name: "researcher", msg: msg}) }
   }
 }
@@ -148,6 +150,7 @@ test "each message takes the door meant for it" {
   expect kind_of("evening") == "digest"
   expect kind_of("digest") == "digest"
   expect kind_of("digest please") == "digest"
+  expect kind_of("look up how white dwarfs pair") == "shelf"
   expect kind_of("when is the demo with Ravi?") == "ask"
   expect kind_of("find invoice 2026") == "ask"
   expect kind_of("summarize notes/plan.md") == "ask"

@@ -34,11 +34,17 @@
 // outline in its own words, and has the page of figures attached to it, so
 // the mind maps, statistics and diagrams reach the phone with the paper.
 //
+// Every paper it reads also goes on a lasting shelf (shelf.kos), as the
+// authors' own abstract and link. Say "look up QUESTION" and the shelf
+// answers with an exact quote and the paper's link, or says it does not
+// know. Any agent can ask it that way.
+//
 // The models explain from each paper's abstract. They are told not to add
 // what the abstract does not say, and each explanation says it was made
 // from the abstract alone.
 
 import "figures.kos"
+import "shelf.kos"
 import "std/search.kos"
 import "std/evidence.kos"
 
@@ -343,6 +349,12 @@ fn shown_with(said: Said, sent: Sent) -> Said {
 
 fn day_of(today: Moment, papers: Paper[]) -> Day {
   return {date: today.date, papers: papers}
+}
+
+// The afternoon's papers as cards for the shelf: the authors' own words
+// and the link, nothing a model wrote.
+fn cards_for(papers: Paper[]) -> Card[] {
+  return for paper in papers { card_of(paper.title, paper.link, paper.field, paper.published, paper.summary) }
 }
 
 fn seen_with(past: SeenRecalled, papers: Paper[]) -> Seen {
@@ -961,6 +973,7 @@ workflow afternoon(msg: Msg) -> Said {
   e      = execute library.read_feed(plan.urls[4]) otherwise no_page()
   f      = execute library.read_feed(plan.urls[5]) otherwise no_page()
   papers = gathered(plan, [a, b, c, d, e, f], past)
+  shelved = call put({cards: cards_for(papers)})
   ta     = call teach(field_batch(papers, plan, 0))
   tb     = call teach(field_batch(papers, plan, 1))
   tc     = call teach(field_batch(papers, plan, 2))
@@ -1100,7 +1113,14 @@ workflow main(msg: Msg) -> Said {
   budget 12 model calls, 10800 seconds
   said = match msg.text.trim().lower() == "evening" {
     case true { call evening_said(msg) }
-    case _ { call not_evening(msg) }
+    case _ { call look_up_or_not(msg) }
+  }
+}
+
+workflow look_up_or_not(msg: Msg) -> Said {
+  said = match look_up_words(msg.text).is_empty() {
+    case true { call not_evening(msg) }
+    case _ { call look_up_said(msg) }
   }
 }
 
@@ -1116,6 +1136,17 @@ workflow by_link(msg: Msg) -> Said {
     case true { call afternoon(msg) }
     case _ { call paper_said(msg) }
   }
+}
+
+// "look up QUESTION" is answered from the shelf, or honestly not at all.
+fn look_up_words(text: Text) -> Text {
+  let words = text.trim()
+  return if words.lower().starts_with("look up ") { words.drop(8).trim() } else { "" }
+}
+
+workflow look_up_said(msg: Msg) -> Said {
+  proof = call look_up({text: look_up_words(msg.text)})
+  said  = {text: proof_text(proof)}
 }
 
 workflow survey_said(msg: Msg) -> Said {
@@ -1396,6 +1427,25 @@ test "the afternoon explains each new paper, and keeps what it showed" {
   expect d.text.contains("https://arxiv.org/abs/1 (preprint; explained from its abstract)")
   expect d.text.contains("### Cells talk")
   expect d.text.contains("Cells send signals.")
+}
+
+test "the afternoon's papers can be looked up later, with a quote" {
+  answers clock_now: [{date: "2026-10-15", time: "15:00", weekday: "Thursday", year: 2026, month: 10, day: 15, hour: 15, minute: 0, epoch: 1791810000}]
+  answers read_feed: [
+    {url: "a", title: "", text: "---\nTitle: Light in glass\nLink: https://arxiv.org/abs/1\nPublished: 2026-10-14T10:00:00Z\nSummary: We bend red light 30% more with a new lens."},
+    {url: "b", title: "", text: ""},
+    {url: "c", title: "", text: ""},
+    {url: "d", title: "", text: ""},
+    {url: "e", title: "", text: ""}
+  ]
+  answers teacher: [{items: []}]
+  answers librarian: [{found: true, answer: "30% more", quote: "We bend red light 30% more with a new lens."}]
+  d = main({text: "go"})
+  a = main({text: "Look up how much more the new lens bends red light"})
+  expect a.text.starts_with("30% more")
+  expect a.text.contains("https://arxiv.org/abs/1 (preprint, 2026-10-14")
+  b = main({text: "look up who won the football match"})
+  expect b.text.starts_with("That is not on my shelf")
 }
 
 test "the evening goes deeper into the afternoon's papers" {
