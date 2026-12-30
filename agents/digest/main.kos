@@ -1,10 +1,13 @@
 // Digest: learn something new from the newest research, twice a day.
 //
 //   kosika test main.kos
-//   kosika run main.kos --workflow afternoon --model qwen2.5:7b --model-protocol ollama
+//   kosika run main.kos --workflow afternoon --input ask.json --model qwen2.5:7b --model-protocol ollama
 //       --model-timeout 1800 --max-output-tokens 4000
 //       --allow-site export.arxiv.org --allow-site connect.biorxiv.org
 //       --allow-site www.biorxiv.org --memory memory
+//       where ask.json is {"msg": {"text": "go"}}
+//   kosika run main.kos --workflow collect ...the same...
+//       the afternoon without a model: it shows the plain abstracts
 //   kosika run main.kos --workflow evening ...the same...
 //   kosika run main.kos --input ask.json ...the same sites...
 //       where ask.json holds a paper's link to draw, like
@@ -961,6 +964,31 @@ workflow survey_full(asked: Msg, found: Found) -> Lesson {
 
 // ---------------------------------------------------------------- workflows
 
+// The afternoon without a model, for when the computer has no memory to
+// spare for one: the same papers go on the shelf and are kept for the
+// evening, and the digest shows each paper's own abstract.
+workflow collect(msg: Msg) -> Said {
+  budget 600 seconds
+  today  = now
+  plan   = plan_for(today.day)
+  past   = recall seen under "all"
+  a      = execute library.read_feed(plan.urls[0]) otherwise no_page()
+  b      = execute library.read_feed(plan.urls[1]) otherwise no_page()
+  c      = execute library.read_feed(plan.urls[2]) otherwise no_page()
+  d      = execute library.read_feed(plan.urls[3]) otherwise no_page()
+  e      = execute library.read_feed(plan.urls[4]) otherwise no_page()
+  f      = execute library.read_feed(plan.urls[5]) otherwise no_page()
+  papers = gathered(plan, [a, b, c, d, e, f], past)
+  shelved = call put({cards: cards_for(papers)})
+  day    = day_of(today, papers)
+  kept   = remember day in days under "last"
+  marked = remember seen_with(past, papers) in seen under "all"
+  said   = digest(today, papers, [])
+  note   = phone_note("Research digest " + today.date, said)
+  sent   = execute library.tell_me(note.title, note.text, note.link, note.file_name, note.file) otherwise not_sent()
+  shown  = shown_with(said, sent)
+}
+
 workflow afternoon(msg: Msg) -> Said {
   budget 12 model calls, 7200 seconds
   today  = now
@@ -1446,6 +1474,26 @@ test "the afternoon's papers can be looked up later, with a quote" {
   expect a.text.contains("https://arxiv.org/abs/1 (preprint, 2026-10-14")
   b = main({text: "look up who won the football match"})
   expect b.text.starts_with("That is not on my shelf")
+}
+
+test "without a model the papers are still kept, shown and shelved" {
+  answers clock_now: [{date: "2026-10-15", time: "15:00", weekday: "Thursday", year: 2026, month: 10, day: 15, hour: 15, minute: 0, epoch: 1791810000}]
+  answers read_feed: [
+    {url: "a", title: "", text: "---\nTitle: Light in glass\nLink: https://arxiv.org/abs/1\nPublished: 2026-10-14T10:00:00Z\nSummary: We bend red light 30% more with a new lens."},
+    {url: "b", title: "", text: ""},
+    {url: "c", title: "", text: ""},
+    {url: "d", title: "", text: ""},
+    {url: "e", title: "", text: ""}
+  ]
+  answers librarian: [{found: true, answer: "30% more", quote: "We bend red light 30% more with a new lens."}]
+  answers tutor: [{items: [{title: "Light in glass", lesson: "Light turns in glass.", example: "A straw in water.", questions: ["Why?"], try_it: "Try a prism."}]}]
+  d = collect({text: "go"})
+  expect d.text.contains("### Light in glass")
+  expect d.text.contains("We bend red light 30% more")
+  a = main({text: "look up how much more the new lens bends red light"})
+  expect a.text.starts_with("30% more")
+  e = evening({text: ""})
+  expect e.text.contains("Light turns in glass.")
 }
 
 test "the evening goes deeper into the afternoon's papers" {
