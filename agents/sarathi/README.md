@@ -43,6 +43,17 @@ be undone is refused before you are asked. A screen that starts the hands
 itself can use `python job.py run -`: the card and the yes then go through its
 own pipe, and an answer file is ignored. [job.kos](job.kos) holds the rules.
 
+## In your own words, with a small model
+
+    python plan.py practice "write milk in my note and save it" --do
+
+A model on this computer (through Ollama) reads your words and the
+names on the window, and proposes steps. It can choose only things that are
+really there. [plan.kos](plan.kos) writes the exact steps, the rules above
+check them, and the job asks for your yes as always. A press can be planned
+only when an earlier press was proved to show something, because a model must
+not guess what comes next. Without `--do` it only prints the steps.
+
 ## What keeps it honest
 
 Each rule is Kosika code in [main.kos](main.kos), not a request to a model.

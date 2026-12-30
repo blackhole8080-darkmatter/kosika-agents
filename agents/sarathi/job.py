@@ -145,6 +145,16 @@ def line_out(value: dict) -> None:
         pass
 
 
+def remember(app: str, name: str, shows: str) -> None:
+    """What a proved press showed, so a later plan needs no guess (plan.py)."""
+    file = folder().parent / "seen.json"
+    seen = read(file)
+    known = seen.setdefault(app, {})
+    if known.get(name) != shows:
+        known[name] = shows
+        write(file, seen)
+
+
 class Job:
     def __init__(self, asked: dict, piped: bool = False, typed: bool = False) -> None:
         steps = asked.get("steps")
@@ -284,6 +294,9 @@ class Job:
             self.become("working", said=f"Step {n} began: {step['ask']}")
             told = self.step(step["ask"])
             step.update(state=told["state"], said=told["said"], at=now())
+            press = re.fullmatch(r"press (.+) in (\S+) so that I see (.+)", step["ask"])
+            if press and told["state"] == "proved":
+                remember(press[2].lower(), press[1], press[3])
             self.become("working", said=f"Step {n}, {told['state']}: {told['said']}")
             go = rule("after", e={"state": told["state"]})
             if not go["go"]:

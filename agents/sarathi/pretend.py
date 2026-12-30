@@ -7,7 +7,7 @@ asks as view.ps1. Each thing may say what pressing it does:
 "adds" puts a new thing on the window; "hangs" does the press but never says so.
 "between": {...} changes the window just after it was first looked at, as a busy
 program would. "acts" counts what was really done, so a test can see that
-nothing was done, or that it was done once.
+nothing was done, or that it was done once, and "log" says what, in order.
 """
 
 from __future__ import annotations
@@ -57,6 +57,7 @@ class Desk:
         if t["secret"] or not t["on"]:
             return 2, {"why": f"'{ask['name']}' cannot be used"}
         self.now["acts"] = self.now.get("acts", 0) + 1
+        self.now.setdefault("log", []).append([ask["do"], t["name"], *([ask["words"]] if ask["do"] == "write" else [])])
         if ask["do"] == "write":
             thing["value"] = t["value"] + ask["words"]
         if "adds" in thing:
