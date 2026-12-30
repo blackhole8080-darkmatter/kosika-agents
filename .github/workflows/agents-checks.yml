@@ -51,6 +51,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: blackhole8080-darkmatter/kosika
+          token: ${{ secrets.KOSIKA_READ || github.token }}
           ref: ${{ github.event.inputs.kosika_ref || 'studio' }}
           path: kosika
 
@@ -81,6 +82,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: blackhole8080-darkmatter/kosika
+          token: ${{ secrets.KOSIKA_READ || github.token }}
           ref: ${{ github.event.inputs.kosika_ref || 'studio' }}
           path: kosika
       - uses: actions/setup-python@v5
