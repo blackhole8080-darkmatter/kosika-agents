@@ -14,7 +14,7 @@ You want a daily read of new research with links, and you accept abstract-level 
 Reads only the sites you allow: export.arxiv.org, connect.biorxiv.org, www.biorxiv.org. Keeps the links it has shown in its memory folder. Sends notes only to the one --notify address.
 
 ## Limits
-Explains from the abstract alone and says so. Every paper is a preprint, not yet reviewed. It runs only when something runs it, twice a day does not happen by itself. Needs a local model (the header uses qwen2.5:7b) and a long timeout.
+Every paper it reads goes on a lasting shelf (shelf.kos): "look up QUESTION" answers with an exact quote and link, or says it does not know. Explains from the abstract alone and says so. Every paper is a preprint, not yet reviewed. It runs only when something runs it, twice a day does not happen by itself. Needs a local model (the header uses qwen2.5:7b) and a long timeout.
 
 ## Example
 Command: `kosika run main.kos --workflow afternoon --input ask.json --model qwen2.5:7b --model-protocol ollama --model-timeout 1800 --max-output-tokens 4000 --allow-site export.arxiv.org --allow-site connect.biorxiv.org --allow-site www.biorxiv.org --memory memory --notify https://ntfy.sh/YOUR-PRIVATE-TOPIC`
