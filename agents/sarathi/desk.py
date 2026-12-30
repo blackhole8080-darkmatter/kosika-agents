@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -44,7 +45,9 @@ APPS = {
 MOST = 40000
 SAFE_ENDS = (0, 2, 4)
 ACT_SECONDS = 20
-AGENT, COLOUR = "Sarathi", "gold"
+#: Whose hands these are: each agent has its own pointer, name and colour.
+AGENT = os.environ.get("SARATHI_AGENT", "Sarathi")
+COLOUR = os.environ.get("SARATHI_COLOUR", "gold")
 
 
 def kept(text: object) -> str:
@@ -98,7 +101,7 @@ def escape_held() -> bool:
 
 
 def point(x: int, y: int, state: str, wait: float) -> str:
-    """Send Sarathi's own pointer there (the hands' pointer.py). Returns why it
+    """Send the agent's own pointer there (the hands' pointer.py). Returns why it
     is not on the screen, or nothing when it says it is. The mouse is never moved."""
     folder = Path.home() / ".kosika" / "pointers"
     folder.mkdir(parents=True, exist_ok=True)
@@ -106,6 +109,7 @@ def point(x: int, y: int, state: str, wait: float) -> str:
     fresh = ready.exists() and target.exists() and time.time() - target.stat().st_mtime < 80
     target.write_text(json.dumps({"x": x, "y": y, "state": state}), encoding="utf-8")
     if fresh:
+        time.sleep(0.8)  # it glides over
         return ""
     ready.unlink(missing_ok=True)
     flags = getattr(subprocess, "DETACHED_PROCESS", 0) | getattr(subprocess, "CREATE_NO_WINDOW", 0)
@@ -136,6 +140,9 @@ def main(args: list[str]) -> int:
     if len(args) < 2 or args[0] not in ("look", "show", "press", "write") or args[1] not in APPS:
         print("that is not something I can do")
         return 2
+    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9-]{0,23}", AGENT):
+        print("an agent's name is letters, digits and -")
+        return 2
     do, app = args[0], args[1]
     if len(args) != {"look": 2, "show": 7, "press": 7, "write": 8}[do]:
         print("the action does not name one window and one thing")
@@ -163,7 +170,7 @@ def main(args: list[str]) -> int:
         return code
     if escape_held():
         return 3
-    missing = pointer(there["x"], there["y"], {"show": "idle", "press": "press", "write": "typing"}[do], 30 if do == "show" else 6)
+    missing = pointer(there["x"], there["y"], {"show": "idle", "press": "press", "write": "typing"}[do], 30)
     if do == "show":
         if missing:
             print(missing)

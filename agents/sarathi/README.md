@@ -16,6 +16,44 @@ It understands three asks:
 The programs it may work in are Notepad, Calculator and `practice`, a small
 window with nothing of yours in it: `powershell -STA -File practice.ps1`.
 
+## A whole job, under an agent's own pointer
+
+Any agent can borrow these hands. It gets a pointer with its own name and
+colour, and a job of up to 12 steps:
+
+    python job.py run job.json
+
+    {"who": "Anu", "colour": "pink", "title": "Shopping note",
+     "steps": ["write \"milk\" in Note in practice",
+               "press Save in practice so that I see Saved",
+               "show Send in practice"]}
+
+You are asked once, with every step word for word, and answer with
+`python job.py answer ID yes`. Then it works by itself. It stops at the first
+step it cannot prove, when you hold Escape, or at `python job.py stop ID`, and
+says how far it came. Job files are in `~/.kosika/hands/jobs`; a screen such as
+Maya OS can show them and pass on your click (the files are described at the
+top of [job.py](job.py)). When Kosika has an agents' room, the report goes
+there too.
+
+A yes is tied to those exact steps and counts once, but it does not prove who
+said it: any program running as you could write the answer file. So the hands
+never act in a window with such a file open, and a job with a step that cannot
+be undone is refused before you are asked. A screen that starts the hands
+itself can use `python job.py run -`: the card and the yes then go through its
+own pipe, and an answer file is ignored. [job.kos](job.kos) holds the rules.
+
+## In your own words, with a small model
+
+    python plan.py practice "write milk in my note and save it" --do
+
+A model on this computer (through Ollama) reads your words and the
+names on the window, and proposes steps. It can choose only things that are
+really there. [plan.kos](plan.kos) writes the exact steps, the rules above
+check them, and the job asks for your yes as always. A press can be planned
+only when an earlier press was proved to show something, because a model must
+not guess what comes next. Without `--do` it only prints the steps.
+
 ## What keeps it honest
 
 Each rule is Kosika code in [main.kos](main.kos), not a request to a model.
